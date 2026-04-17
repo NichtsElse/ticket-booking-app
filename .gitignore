@@ -65,3 +65,7 @@ lcov.info
 # Node modules (Cloud Functions)
 functions/node_modules/
 node_modules/
+
+# Cloud Functions secrets
+functions/.env
+functions/.runtimeconfig.json
