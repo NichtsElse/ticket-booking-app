@@ -61,3 +61,7 @@ lib/firebase_options.dart
 # Coverage
 coverage/
 lcov.info
+
+# Node modules (Cloud Functions)
+functions/node_modules/
+node_modules/
