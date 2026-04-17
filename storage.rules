@@ -1,0 +1,96 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // -------------------------------------------------------------------------
+    // Helper functions
+    // -------------------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function isImageFile() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function isUnder2MB() {
+      return request.resource.size < 2 * 1024 * 1024;
+    }
+
+    function getUserRole() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && getUserRole() == 'admin';
+    }
+
+    function isOrganizer() {
+      return isAuthenticated() && (getUserRole() == 'penyelenggara' || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // Foto profil pengguna
+    // Path: profile_photos/{userId}/**
+    // - Semua pengguna terautentikasi bisa membaca foto profil
+    // - Hanya pemilik yang bisa mengupload/mengubah foto miliknya
+    // - Maksimal 2MB, harus berupa gambar (JPG, PNG, dll)
+    // -------------------------------------------------------------------------
+
+    match /profile_photos/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated()
+        && isOwner(userId)
+        && isImageFile()
+        && isUnder2MB();
+    }
+
+    // -------------------------------------------------------------------------
+    // Banner acara
+    // Path: event_banners/{eventId}/**
+    // - Semua pengguna terautentikasi bisa membaca banner acara
+    // - Hanya penyelenggara pemilik acara yang bisa mengupload banner
+    // - Admin bisa mengupload banner untuk acara manapun
+    // - Maksimal 2MB, harus berupa gambar
+    // -------------------------------------------------------------------------
+
+    match /event_banners/{eventId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated()
+        && isImageFile()
+        && isUnder2MB()
+        && (
+          isAdmin() ||
+          (
+            isOrganizer() &&
+            firestore.get(/databases/(default)/documents/events/$(eventId)).data.organizerId == request.auth.uid
+          )
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Tiket PDF
+    // Path: ticket_pdfs/{userId}/{ticketCode}
+    // - Pengguna hanya bisa baca/tulis file tiket miliknya
+    // - Admin bisa akses semua
+    // -------------------------------------------------------------------------
+
+    match /ticket_pdfs/{userId}/{ticketCode} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+      allow write: if isAuthenticated() && (isOwner(userId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // Default: tolak semua akses yang tidak cocok dengan rule di atas
+    // -------------------------------------------------------------------------
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

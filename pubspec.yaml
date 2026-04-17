@@ -1,0 +1,103 @@
+name: ticket_booking_app
+description: Aplikasi Pemesanan Tiket cross-platform berbasis Flutter dengan Firebase backend.
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # Firebase
+  firebase_core: ^3.13.1
+  firebase_auth: ^5.5.3
+  cloud_firestore: ^5.6.6
+  cloud_functions: ^5.3.5
+  firebase_storage: ^12.4.5
+  firebase_messaging: ^15.2.5
+
+  # Authentication
+  google_sign_in: ^6.2.1
+
+  # Navigation
+  go_router: ^14.8.1
+
+  # State Management
+  flutter_riverpod: ^2.6.1
+  riverpod_annotation: ^2.6.1
+
+  # Image
+  cached_network_image: ^3.4.1
+  image_picker: ^1.1.2
+
+  # QR Code
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^6.0.10
+
+  # PDF & Sharing
+  pdf: ^3.11.1
+  share_plus: ^10.1.4
+
+  # Connectivity
+  connectivity_plus: ^6.1.4
+
+  # Notifications
+  flutter_local_notifications: ^18.0.1
+
+  # Internationalization
+  intl: ^0.20.2
+
+  # Utilities
+  uuid: ^4.5.1
+
+  # Local Storage
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  path_provider: ^2.1.5
+
+  # UI
+  shimmer: ^3.0.0
+
+  # URL & Web
+  url_launcher: ^6.3.1
+  webview_flutter: ^4.10.0
+
+  # Data Export
+  csv: ^6.0.0
+
+  # Icons
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # Code Generation
+  build_runner: ^2.4.14
+  riverpod_generator: ^2.6.5
+
+  # Linting
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/images/
+    - assets/icons/
+
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+        - asset: assets/fonts/Poppins-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
