@@ -450,18 +450,29 @@ class AppTheme {
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: surface,
+        minWidth: 72,
+        useIndicator: true,
         indicatorColor: colorScheme.primaryContainer,
-        selectedIconTheme: IconThemeData(color: colorScheme.onPrimaryContainer),
-        unselectedIconTheme: IconThemeData(color: tokens.mutedText),
+        indicatorShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        selectedIconTheme: IconThemeData(
+          color: colorScheme.onPrimaryContainer,
+          size: 20,
+        ),
+        unselectedIconTheme: IconThemeData(
+          color: tokens.mutedText,
+          size: 20,
+        ),
         selectedLabelTextStyle: TextStyle(
           fontFamily: 'Poppins',
-          fontSize: 12,
+          fontSize: 10.5,
           fontWeight: FontWeight.w600,
           color: primary,
         ),
         unselectedLabelTextStyle: TextStyle(
           fontFamily: 'Poppins',
-          fontSize: 12,
+          fontSize: 10.5,
           fontWeight: FontWeight.w500,
           color: tokens.mutedText,
         ),
