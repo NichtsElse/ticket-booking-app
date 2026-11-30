@@ -1,40 +1,35 @@
-import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'package:csv/csv.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:intl/intl.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:uuid/uuid.dart';
 
+import '../../../core/exceptions/app_exception.dart';
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
 import '../../../core/utils/validators.dart';
-import '../../../features/events/domain/event_provider.dart';
 import '../../../shared/models/enums.dart';
 import '../../../shared/models/event_model.dart';
-import '../../../shared/models/ticket_type_model.dart';
+import '../../../shared/widgets/app_state_views.dart';
+import '../../../shared/widgets/responsive_center.dart';
+import '../../../shared/widgets/section_header.dart';
+import '../../../shared/widgets/status_badge.dart';
+import '../../auth/domain/auth_provider.dart';
+import '../../booking/domain/booking_provider.dart';
+import '../../events/domain/event_provider.dart';
+import 'widgets/event_form_widgets.dart';
 
-// ---------------------------------------------------------------------------
-// Halaman Kelola Acara
-// ---------------------------------------------------------------------------
-
-/// Halaman formulir untuk mengedit acara yang sudah ada.
-///
-/// Memuat data acara dari Firestore, mengisi semua field form secara otomatis,
-/// dan menyimpan perubahan via [EventRepository.updateEvent].
-///
-/// Requirements: 9.3, 9.4, 9.5, 9.6
+/// Halaman kelola acara oleh penyelenggara (edit detail, ekspor CSV lintas platform,
+/// akses pemindai QR, dan pembatalan acara).
 class ManageEventPage extends ConsumerStatefulWidget {
-  const ManageEventPage({super.key, required this.eventId});
-
-  /// ID dokumen acara di Firestore.
   final String eventId;
+
+  const ManageEventPage({super.key, required this.eventId});
 
   @override
   ConsumerState<ManageEventPage> createState() => _ManageEventPageState();
@@ -42,1178 +37,565 @@ class ManageEventPage extends ConsumerStatefulWidget {
 
 class _ManageEventPageState extends ConsumerState<ManageEventPage> {
   final _formKey = GlobalKey<FormState>();
+  final _nameController = TextEditingController();
+  final _descController = TextEditingController();
+  final _locationController = TextEditingController();
 
-  // ── Controller field teks ──────────────────────────────────────────────
-  final _namaController = TextEditingController();
-  final _deskripsiController = TextEditingController();
-  final _lokasiController = TextEditingController();
-  final _kotaController = TextEditingController();
+  String _selectedCategory = 'musik';
+  String _selectedCity = kEventCities.first;
+  DateTime? _startDate;
+  DateTime? _endDate;
+  String? _bannerUrl;
+  bool _hasSeatMap = false;
 
-  // ── State tanggal & waktu ──────────────────────────────────────────────
-  DateTime? _tanggalMulai;
-  DateTime? _tanggalSelesai;
-
-  // ── Kategori ──────────────────────────────────────────────────────────
-  String _kategori = 'musik';
-
-  static const List<String> _kategoriList = [
-    'musik',
-    'olahraga',
-    'teater',
-    'seminar',
-    'pameran',
-  ];
-
-  // ── Banner ────────────────────────────────────────────────────────────
-  /// URL banner yang sudah ada di Firestore (ditampilkan jika belum diganti).
-  String? _existingBannerUrl;
-
-  /// File banner baru yang dipilih pengguna (menggantikan banner lama).
-  XFile? _bannerFile;
-  bool _isUploadingBanner = false;
-
-  // ── Jenis tiket ───────────────────────────────────────────────────────
-  final List<_TicketTypeFormData> _ticketTypes = [];
-
-  // ── State loading & submit ────────────────────────────────────────────
-  bool _isLoading = true;
-  String? _loadError;
-  bool _isSubmitting = false;
-
-  /// Model acara asli yang dimuat dari Firestore.
-  EventModel? _originalEvent;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadEvent();
-  }
+  final List<TicketTypeFormData> _ticketTypes = [];
+  bool _formPopulated = false;
+  bool _isSaving = false;
+  bool _isExportingCsv = false;
+  bool _isCancelling = false;
 
   @override
   void dispose() {
-    _namaController.dispose();
-    _deskripsiController.dispose();
-    _lokasiController.dispose();
-    _kotaController.dispose();
+    _nameController.dispose();
+    _descController.dispose();
+    _locationController.dispose();
     for (final t in _ticketTypes) {
       t.dispose();
     }
     super.dispose();
   }
 
-  // ── Muat data acara dari Firestore ─────────────────────────────────────
-  Future<void> _loadEvent() async {
-    setState(() {
-      _isLoading = true;
-      _loadError = null;
-    });
+  void _populateForm(EventModel event) {
+    if (_formPopulated) return;
+    _formPopulated = true;
+    _nameController.text = event.name;
+    _descController.text = event.description;
+    _locationController.text = event.location;
+    _selectedCategory = kEventCategories.contains(event.category)
+        ? event.category
+        : kEventCategories.first;
+    _selectedCity = kEventCities.contains(event.city)
+        ? event.city
+        : kEventCities.first;
+    _startDate = event.startDate;
+    _endDate = event.endDate;
+    _bannerUrl = event.bannerUrl;
+    _hasSeatMap = event.hasSeatMap;
 
-    try {
-      final repository = ref.read(eventRepositoryProvider);
-      final event = await repository.getEventById(widget.eventId);
-      _populateForm(event);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _loadError = 'Gagal memuat data acara. Silakan coba lagi.';
-          _isLoading = false;
-        });
+    for (final tt in _ticketTypes) {
+      tt.dispose();
+    }
+    _ticketTypes.clear();
+    if (event.ticketTypes.isEmpty) {
+      _ticketTypes.add(TicketTypeFormData(id: 'tt-${event.id}-1'));
+    } else {
+      for (final tt in event.ticketTypes) {
+        _ticketTypes.add(TicketTypeFormData.fromModel(tt));
       }
     }
   }
 
-  // ── Isi form dengan data acara ─────────────────────────────────────────
-  void _populateForm(EventModel event) {
-    _originalEvent = event;
-    _namaController.text = event.name;
-    _deskripsiController.text = event.description;
-    _lokasiController.text = event.location;
-    _kotaController.text = event.city;
-    _tanggalMulai = event.startDate;
-    _tanggalSelesai = event.endDate;
-    _kategori = event.category;
-    _existingBannerUrl = event.bannerUrl;
-
-    // Isi jenis tiket dari data acara
-    _ticketTypes.clear();
-    for (final tt in event.ticketTypes) {
-      _ticketTypes.add(_TicketTypeFormData.fromTicketType(tt));
-    }
-    // Pastikan minimal ada satu jenis tiket
-    if (_ticketTypes.isEmpty) {
-      _ticketTypes.add(_TicketTypeFormData());
-    }
-
-    if (mounted) {
-      setState(() => _isLoading = false);
-    }
+  void _addTicketType() {
+    setState(() {
+      _ticketTypes.add(
+        TicketTypeFormData(
+          id: 'tt-${widget.eventId}-${DateTime.now().millisecondsSinceEpoch}',
+        ),
+      );
+    });
   }
 
-  // ── Pilih banner dari galeri ───────────────────────────────────────────
-  Future<void> _pilihBanner() async {
-    final picker = ImagePicker();
-    final file = await picker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 85,
-    );
-    if (file != null) {
-      setState(() => _bannerFile = file);
-    }
-  }
-
-  // ── Upload banner ke Firebase Storage ─────────────────────────────────
-  Future<String?> _uploadBanner() async {
-    if (_bannerFile == null) return _existingBannerUrl;
-
-    setState(() => _isUploadingBanner = true);
-    try {
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final ref = FirebaseStorage.instance
-          .ref()
-          .child('event_banners/${widget.eventId}/$timestamp.jpg');
-
-      final uploadTask = await ref.putFile(File(_bannerFile!.path));
-      return await uploadTask.ref.getDownloadURL();
-    } finally {
-      if (mounted) setState(() => _isUploadingBanner = false);
-    }
-  }
-
-  // ── Pilih tanggal & waktu ──────────────────────────────────────────────
-  Future<DateTime?> _pilihTanggalWaktu(
-    BuildContext context, {
-    DateTime? initialDate,
-  }) async {
-    final now = DateTime.now();
-    final tanggal = await showDatePicker(
-      context: context,
-      initialDate: initialDate ?? now,
-      firstDate: now.subtract(const Duration(days: 365 * 5)),
-      lastDate: now.add(const Duration(days: 365 * 5)),
-      locale: const Locale('id', 'ID'),
-    );
-    if (tanggal == null || !context.mounted) return null;
-
-    final waktu = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initialDate ?? now),
-    );
-    if (waktu == null) return null;
-
-    return DateTime(
-      tanggal.year,
-      tanggal.month,
-      tanggal.day,
-      waktu.hour,
-      waktu.minute,
-    );
-  }
-
-  // ── Tambah jenis tiket ─────────────────────────────────────────────────
-  void _tambahJenisTiket() {
-    setState(() => _ticketTypes.add(_TicketTypeFormData()));
-  }
-
-  // ── Hapus jenis tiket ──────────────────────────────────────────────────
-  void _hapusJenisTiket(int index) {
+  void _removeTicketType(int index) {
     if (_ticketTypes.length <= 1) return;
     setState(() {
-      _ticketTypes[index].dispose();
-      _ticketTypes.removeAt(index);
+      final removed = _ticketTypes.removeAt(index);
+      removed.dispose();
     });
   }
 
-  // ── Simpan perubahan ───────────────────────────────────────────────────
-  Future<void> _simpan() async {
+  Future<void> _saveChanges(EventModel original) async {
     if (!_formKey.currentState!.validate()) return;
-
-    if (_tanggalMulai == null) {
-      _tampilkanError('Tanggal mulai harus diisi.');
-      return;
-    }
-    if (_tanggalSelesai == null) {
-      _tampilkanError('Tanggal selesai harus diisi.');
-      return;
-    }
-    if (_tanggalSelesai!.isBefore(_tanggalMulai!)) {
-      _tampilkanError('Tanggal selesai tidak boleh sebelum tanggal mulai.');
+    if (_startDate == null || _endDate == null) return;
+    if (!_endDate!.isAfter(_startDate!)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Waktu selesai harus setelah waktu mulai.'),
+        ),
+      );
       return;
     }
 
-    if (_originalEvent == null) {
-      _tampilkanError('Data acara tidak ditemukan. Silakan muat ulang.');
-      return;
-    }
-
-    setState(() => _isSubmitting = true);
-
+    setState(() => _isSaving = true);
     try {
-      // Upload banner baru jika ada, atau gunakan URL lama
-      final bannerUrl = await _uploadBanner();
-
-      // Buat daftar jenis tiket yang diperbarui
-      const uuid = Uuid();
-      final ticketTypes = _ticketTypes.map((t) {
-        // Pertahankan ID tiket yang sudah ada jika tersedia
-        final existingId = t.existingId ?? uuid.v4();
-        return TicketTypeModel(
-          id: existingId,
-          eventId: widget.eventId,
-          name: t.namaController.text.trim(),
-          price: double.tryParse(t.hargaController.text.trim()) ?? 0,
-          quota: int.tryParse(t.kuotaController.text.trim()) ?? 1,
-          sold: t.existingSold,
-          reserved: t.existingReserved,
-          description: t.deskripsiController.text.trim().isEmpty
-              ? null
-              : t.deskripsiController.text.trim(),
-        );
-      }).toList();
-
-      // Buat EventModel yang diperbarui
-      final updatedEvent = _originalEvent!.copyWith(
-        name: _namaController.text.trim(),
-        description: _deskripsiController.text.trim(),
-        startDate: _tanggalMulai,
-        endDate: _tanggalSelesai,
-        location: _lokasiController.text.trim(),
-        city: _kotaController.text.trim(),
-        category: _kategori,
-        bannerUrl: bannerUrl,
-        ticketTypes: ticketTypes,
+      final updated = original.copyWith(
+        name: _nameController.text.trim(),
+        description: _descController.text.trim(),
+        category: _selectedCategory,
+        city: _selectedCity,
+        location: _locationController.text.trim(),
+        startDate: _startDate,
+        endDate: _endDate,
+        bannerUrl: _bannerUrl,
+        clearBannerUrl: _bannerUrl == null,
+        hasSeatMap: _hasSeatMap,
+        ticketTypes: _ticketTypes.map((t) => t.toModel(original.id)).toList(),
         updatedAt: DateTime.now(),
-        clearBannerUrl: bannerUrl == null,
       );
 
-      final repository = ref.read(eventRepositoryProvider);
-      await repository.updateEvent(widget.eventId, updatedEvent);
+      await ref
+          .read(eventRepositoryProvider)
+          .updateEvent(original.id, updated);
+
+      final user = ref.read(authStateProvider).valueOrNull;
+      if (user != null) {
+        ref.invalidate(organizerEventsProvider(user.id));
+      }
+      ref.invalidate(eventDetailProvider(original.id));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Acara berhasil diperbarui.'),
-          ),
+          const SnackBar(content: Text('Perubahan acara berhasil disimpan.')),
         );
-        context.pop();
       }
     } catch (e) {
-      if (mounted) {
-        _tampilkanError('Gagal memperbarui acara. Silakan coba lagi.');
-      }
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
-  }
-
-  void _tampilkanError(String pesan) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(pesan),
-        backgroundColor: Theme.of(context).colorScheme.error,
-      ),
-    );
-  }
-
-  // ── Batalkan acara ─────────────────────────────────────────────────────
-  Future<void> _batalkanAcara() async {
-    final konfirmasi = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Batalkan Acara'),
-        content: const Text(
-          'Apakah Anda yakin ingin membatalkan acara ini? '
-          'Semua pemegang tiket akan mendapatkan notifikasi pembatalan. '
-          'Tindakan ini tidak dapat dibatalkan.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Tidak'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Ya, Batalkan'),
-          ),
-        ],
-      ),
-    );
-
-    if (konfirmasi != true || !mounted) return;
-
-    setState(() => _isSubmitting = true);
-    try {
-      final repository = ref.read(eventRepositoryProvider);
-      await repository.cancelEvent(widget.eventId);
-
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Acara berhasil dibatalkan.'),
+          SnackBar(
+            content: Text(AppException.extractMessage(e)),
+            backgroundColor: Theme.of(context).colorScheme.error,
           ),
         );
-        context.pop();
-      }
-    } catch (e) {
-      if (mounted) {
-        _tampilkanError('Gagal membatalkan acara. Silakan coba lagi.');
       }
     } finally {
-      if (mounted) setState(() => _isSubmitting = false);
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
-  // ── Ekspor laporan penjualan ke CSV ────────────────────────────────────
-  Future<void> _eksporLaporanCSV() async {
-    setState(() => _isSubmitting = true);
+  Future<void> _exportCsv(EventModel event) async {
+    setState(() => _isExportingCsv = true);
     try {
-      // Ambil semua pemesanan untuk acara ini
-      final snapshot = await FirebaseFirestore.instance
-          .collection('bookings')
-          .where('eventId', isEqualTo: widget.eventId)
-          .get();
+      final bookings =
+          await ref.read(bookingRepositoryProvider).getEventBookings(event.id);
 
-      // Header kolom CSV
       final rows = <List<dynamic>>[
         [
+          'ID Pemesanan',
           'Nama Pemesan',
           'Email',
           'Telepon',
           'Jenis Tiket',
           'Jumlah',
-          'Total Pembayaran',
+          'Nomor Kursi',
+          'Total (Rp)',
           'Status',
-          'Tanggal Pemesanan',
+          'Tanggal Pesan',
         ],
+        ...bookings.map(
+          (b) => [
+            b.id,
+            b.ordererName,
+            b.ordererEmail,
+            b.ordererPhone,
+            b.ticketTypeName,
+            b.quantity,
+            b.seatNumbers?.join(';') ?? '-',
+            b.totalAmount.toInt(),
+            b.status.value,
+            AppFormatters.formatDate(b.createdAt),
+          ],
+        ),
       ];
 
-      final dateFormat = DateFormat('dd MMM yyyy', 'id_ID');
-      final currencyFormat = NumberFormat.currency(
-        locale: 'id_ID',
-        symbol: 'Rp ',
-        decimalDigits: 0,
-      );
-
-      for (final doc in snapshot.docs) {
-        final data = doc.data();
-        final createdAt = data['createdAt'] != null
-            ? (data['createdAt'] as Timestamp).toDate()
-            : DateTime.now();
-
-        rows.add([
-          data['ordererName'] ?? '',
-          data['ordererEmail'] ?? '',
-          data['ordererPhone'] ?? '',
-          data['ticketTypeName'] ?? '',
-          data['quantity'] ?? 0,
-          currencyFormat.format(
-              (data['totalAmount'] as num?)?.toDouble() ?? 0.0),
-          data['status'] ?? '',
-          dateFormat.format(createdAt),
-        ]);
-      }
-
-      // Generate string CSV
       final csvString = const ListToCsvConverter().convert(rows);
+      final bytes = Uint8List.fromList(utf8.encode(csvString));
+      final safeName = event.name
+          .replaceAll(RegExp(r'[^\w\s-]'), '')
+          .trim()
+          .replaceAll(RegExp(r'\s+'), '_');
 
-      // Simpan ke direktori sementara
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/laporan_${widget.eventId}.csv');
-      await file.writeAsString(csvString);
-
-      // Bagikan file
+      await Share.shareXFiles(
+        [
+          XFile.fromData(
+            bytes,
+            mimeType: 'text/csv',
+            name: 'laporan_${safeName.isEmpty ? event.id : safeName}.csv',
+          ),
+        ],
+        subject: 'Laporan Penjualan Tiket - ${event.name}',
+      );
+    } catch (e) {
       if (mounted) {
-        await Share.shareXFiles(
-          [XFile(file.path)],
-          subject: 'Laporan Penjualan Tiket',
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal mengekspor CSV: ${AppException.extractMessage(e)}'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
         );
+      }
+    } finally {
+      if (mounted) setState(() => _isExportingCsv = false);
+    }
+  }
+
+  Future<void> _confirmCancelEvent(EventModel event) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Batalkan Acara?'),
+        content: const Text(
+          'Acara yang dibatalkan tidak dapat dibuka kembali dan seluruh pemegang tiket akan menerima pemberitahuan.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Kembali'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Ya, Batalkan Acara'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isCancelling = true);
+    try {
+      await ref.read(eventRepositoryProvider).cancelEvent(event.id);
+      final user = ref.read(authStateProvider).valueOrNull;
+      if (user != null) {
+        ref.invalidate(organizerEventsProvider(user.id));
+      }
+      ref.invalidate(eventDetailProvider(event.id));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Acara telah dibatalkan.')),
+        );
+        context.go(AppRoutes.penyelenggara);
       }
     } catch (e) {
       if (mounted) {
-        _tampilkanError('Gagal mengekspor laporan. Silakan coba lagi.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppException.extractMessage(e)),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
       }
     } finally {
-      if (mounted) setState(() => _isSubmitting = false);
+      if (mounted) setState(() => _isCancelling = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final dateFormat = DateFormat('dd MMM yyyy, HH:mm', 'id_ID');
+    final eventAsync = ref.watch(eventDetailProvider(widget.eventId));
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Kelola Acara'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          tooltip: 'Kembali',
-          onPressed: () => context.pop(),
-        ),
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _loadError != null
-              ? _ErrorView(
-                  pesan: _loadError!,
-                  onRetry: _loadEvent,
-                )
-              : Form(
-                  key: _formKey,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // ── Informasi Dasar ──────────────────────────
-                        _SectionHeader(title: 'Informasi Acara'),
-                        const SizedBox(height: 12),
-
-                        // Nama acara
-                        TextFormField(
-                          controller: _namaController,
-                          decoration: const InputDecoration(
-                            labelText: 'Nama Acara',
-                            hintText: 'Masukkan nama acara',
-                            prefixIcon: Icon(Icons.event_outlined),
-                          ),
-                          textCapitalization: TextCapitalization.words,
-                          validator: (v) => Validators.validateRequired(
-                            v,
-                            fieldName: 'Nama acara',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Deskripsi
-                        TextFormField(
-                          controller: _deskripsiController,
-                          decoration: const InputDecoration(
-                            labelText: 'Deskripsi',
-                            hintText: 'Deskripsikan acara Anda',
-                            prefixIcon: Icon(Icons.description_outlined),
-                            alignLabelWithHint: true,
-                          ),
-                          maxLines: 4,
-                          textCapitalization: TextCapitalization.sentences,
-                          validator: (v) => Validators.validateRequired(
-                            v,
-                            fieldName: 'Deskripsi',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Tanggal mulai
-                        _DateTimeField(
-                          label: 'Tanggal Mulai',
-                          value: _tanggalMulai != null
-                              ? dateFormat.format(_tanggalMulai!)
-                              : null,
-                          icon: Icons.calendar_today_outlined,
-                          onTap: () async {
-                            final dt = await _pilihTanggalWaktu(
-                              context,
-                              initialDate: _tanggalMulai,
-                            );
-                            if (dt != null) {
-                              setState(() => _tanggalMulai = dt);
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Tanggal selesai
-                        _DateTimeField(
-                          label: 'Tanggal Selesai',
-                          value: _tanggalSelesai != null
-                              ? dateFormat.format(_tanggalSelesai!)
-                              : null,
-                          icon: Icons.calendar_today_outlined,
-                          onTap: () async {
-                            final dt = await _pilihTanggalWaktu(
-                              context,
-                              initialDate:
-                                  _tanggalSelesai ?? _tanggalMulai,
-                            );
-                            if (dt != null) {
-                              setState(() => _tanggalSelesai = dt);
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Lokasi/venue
-                        TextFormField(
-                          controller: _lokasiController,
-                          decoration: const InputDecoration(
-                            labelText: 'Lokasi / Venue',
-                            hintText: 'Nama gedung atau tempat acara',
-                            prefixIcon: Icon(Icons.location_on_outlined),
-                          ),
-                          textCapitalization: TextCapitalization.words,
-                          validator: (v) => Validators.validateRequired(
-                            v,
-                            fieldName: 'Lokasi',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Kota
-                        TextFormField(
-                          controller: _kotaController,
-                          decoration: const InputDecoration(
-                            labelText: 'Kota',
-                            hintText: 'Kota penyelenggaraan',
-                            prefixIcon:
-                                Icon(Icons.location_city_outlined),
-                          ),
-                          textCapitalization: TextCapitalization.words,
-                          validator: (v) => Validators.validateRequired(
-                            v,
-                            fieldName: 'Kota',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Kategori
-                        DropdownButtonFormField<String>(
-                          initialValue: _kategori,
-                          decoration: const InputDecoration(
-                            labelText: 'Kategori',
-                            prefixIcon: Icon(Icons.category_outlined),
-                          ),
-                          items: _kategoriList
-                              .map(
-                                (k) => DropdownMenuItem(
-                                  value: k,
-                                  child: Text(_labelKategori(k)),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) {
-                              setState(() => _kategori = v);
-                            }
-                          },
-                        ),
-                        const SizedBox(height: 24),
-
-                        // ── Banner ───────────────────────────────────
-                        _SectionHeader(title: 'Banner Acara'),
-                        const SizedBox(height: 12),
-                        _BannerPicker(
-                          existingBannerUrl: _existingBannerUrl,
-                          bannerFile: _bannerFile,
-                          isUploading: _isUploadingBanner,
-                          onPick: _pilihBanner,
-                        ),
-                        const SizedBox(height: 24),
-
-                        // ── Jenis Tiket ──────────────────────────────
-                        Row(
-                          mainAxisAlignment:
-                              MainAxisAlignment.spaceBetween,
-                          children: [
-                            _SectionHeader(title: 'Jenis Tiket'),
-                            TextButton.icon(
-                              onPressed: _tambahJenisTiket,
-                              icon: const Icon(Icons.add, size: 18),
-                              label: const Text('Tambah Jenis Tiket'),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-
-                        ..._ticketTypes.asMap().entries.map((entry) {
-                          final index = entry.key;
-                          final data = entry.value;
-                          return _TicketTypeFormCard(
-                            key: ValueKey(data.id),
-                            index: index,
-                            data: data,
-                            canRemove: _ticketTypes.length > 1,
-                            onRemove: () => _hapusJenisTiket(index),
-                          );
-                        }),
-
-                        const SizedBox(height: 32),
-
-                        // ── Tombol Simpan ────────────────────────────
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            onPressed: _isSubmitting ? null : _simpan,
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 16,
-                              ),
-                            ),
-                            child: _isSubmitting
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Text(
-                                    'Simpan Perubahan',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-
-                        // ── Tombol Ekspor CSV ────────────────────────
-                        SizedBox(
-                          width: double.infinity,
-                          child: Semantics(
-                            label: 'Ekspor laporan penjualan tiket ke CSV',
-                            button: true,
-                            child: OutlinedButton.icon(
-                              onPressed: _isSubmitting
-                                  ? null
-                                  : _eksporLaporanCSV,
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                              ),
-                              icon: const Icon(Icons.download_outlined),
-                              label: const Text(
-                                'Ekspor Laporan CSV',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-
-                        // ── Tombol Batalkan Acara ────────────────────
-                        if (_originalEvent != null &&
-                            _originalEvent!.status !=
-                                EventStatus.dibatalkan)
-                          SizedBox(
-                            width: double.infinity,
-                            child: Semantics(
-                              label: 'Batalkan acara ini',
-                              button: true,
-                              child: OutlinedButton.icon(
-                                onPressed: _isSubmitting
-                                    ? null
-                                    : _batalkanAcara,
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  foregroundColor:
-                                      Theme.of(context).colorScheme.error,
-                                  side: BorderSide(
-                                    color:
-                                        Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                                icon: const Icon(Icons.cancel_outlined),
-                                label: const Text(
-                                  'Batalkan Acara',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 24),
-                      ],
-                    ),
-                  ),
-                ),
-    );
-  }
-
-  String _labelKategori(String k) {
-    return switch (k) {
-      'musik' => 'Musik',
-      'olahraga' => 'Olahraga',
-      'teater' => 'Teater',
-      'seminar' => 'Seminar',
-      'pameran' => 'Pameran',
-      _ => k,
-    };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Data form jenis tiket (dengan dukungan pre-populate dari TicketTypeModel)
-// ---------------------------------------------------------------------------
-
-class _TicketTypeFormData {
-  final String id;
-  final String? existingId;
-  final int existingSold;
-  final int existingReserved;
-
-  final TextEditingController namaController;
-  final TextEditingController hargaController;
-  final TextEditingController kuotaController;
-  final TextEditingController deskripsiController;
-
-  _TicketTypeFormData()
-      : id = const Uuid().v4(),
-        existingId = null,
-        existingSold = 0,
-        existingReserved = 0,
-        namaController = TextEditingController(),
-        hargaController = TextEditingController(),
-        kuotaController = TextEditingController(),
-        deskripsiController = TextEditingController();
-
-  /// Membuat form data yang sudah diisi dari [TicketTypeModel] yang ada.
-  _TicketTypeFormData.fromTicketType(TicketTypeModel tt)
-      : id = const Uuid().v4(),
-        existingId = tt.id,
-        existingSold = tt.sold,
-        existingReserved = tt.reserved,
-        namaController = TextEditingController(text: tt.name),
-        hargaController = TextEditingController(
-          text: tt.price == tt.price.truncateToDouble()
-              ? tt.price.toInt().toString()
-              : tt.price.toString(),
-        ),
-        kuotaController =
-            TextEditingController(text: tt.quota.toString()),
-        deskripsiController =
-            TextEditingController(text: tt.description ?? '');
-
-  void dispose() {
-    namaController.dispose();
-    hargaController.dispose();
-    kuotaController.dispose();
-    deskripsiController.dispose();
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Widget kartu form jenis tiket
-// ---------------------------------------------------------------------------
-
-class _TicketTypeFormCard extends StatelessWidget {
-  const _TicketTypeFormCard({
-    super.key,
-    required this.index,
-    required this.data,
-    required this.canRemove,
-    required this.onRemove,
-  });
-
-  final int index;
-  final _TicketTypeFormData data;
-  final bool canRemove;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant,
-          width: 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header kartu
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Jenis Tiket ${index + 1}',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              if (canRemove)
-                Semantics(
-                  label: 'Hapus jenis tiket ${index + 1}',
-                  button: true,
-                  child: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    color: theme.colorScheme.error,
-                    tooltip: 'Hapus jenis tiket',
-                    onPressed: onRemove,
-                    iconSize: 20,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Nama tiket
-          TextFormField(
-            controller: data.namaController,
-            decoration: const InputDecoration(
-              labelText: 'Nama Tiket',
-              hintText: 'Contoh: Reguler, VIP, VVIP',
-              isDense: true,
-            ),
-            textCapitalization: TextCapitalization.words,
-            validator: (v) =>
-                Validators.validateRequired(v, fieldName: 'Nama tiket'),
-          ),
-          const SizedBox(height: 12),
-
-          // Harga & Kuota dalam satu baris
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: data.hargaController,
-                  decoration: const InputDecoration(
-                    labelText: 'Harga (Rp)',
-                    hintText: '0',
-                    isDense: true,
-                    prefixText: 'Rp ',
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(
-                      RegExp(r'^\d+\.?\d{0,2}'),
-                    ),
-                  ],
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) {
-                      return 'Harga tiket tidak boleh kosong.';
-                    }
-                    final price = double.tryParse(v.trim());
-                    return Validators.validateTicketPrice(price);
-                  },
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextFormField(
-                  controller: data.kuotaController,
-                  decoration: const InputDecoration(
-                    labelText: 'Kuota',
-                    hintText: '1',
-                    isDense: true,
-                  ),
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                  ],
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) {
-                      return 'Kuota tiket tidak boleh kosong.';
-                    }
-                    final quota = int.tryParse(v.trim());
-                    return Validators.validateTicketQuota(quota);
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Deskripsi (opsional)
-          TextFormField(
-            controller: data.deskripsiController,
-            decoration: const InputDecoration(
-              labelText: 'Deskripsi (opsional)',
-              hintText: 'Keuntungan atau fasilitas tiket ini',
-              isDense: true,
-            ),
-            maxLines: 2,
-            textCapitalization: TextCapitalization.sentences,
+        actions: [
+          IconButton(
+            tooltip: 'Pindai QR Tiket',
+            onPressed: () => context.push(AppRoutes.pemindaiQr),
+            icon: const Icon(Icons.qr_code_scanner_rounded),
           ),
         ],
       ),
+      body: eventAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) => AppErrorState(
+          error: err,
+          onRetry: () => ref.invalidate(eventDetailProvider(widget.eventId)),
+        ),
+        data: (event) {
+          _populateForm(event);
+          return _buildForm(context, event);
+        },
+      ),
     );
   }
-}
 
-// ---------------------------------------------------------------------------
-// Widget pemilih banner (mendukung URL yang sudah ada + file baru)
-// ---------------------------------------------------------------------------
-
-class _BannerPicker extends StatelessWidget {
-  const _BannerPicker({
-    required this.existingBannerUrl,
-    required this.bannerFile,
-    required this.isUploading,
-    required this.onPick,
-  });
-
-  /// URL banner yang sudah ada di Firestore.
-  final String? existingBannerUrl;
-
-  /// File banner baru yang dipilih pengguna (menggantikan banner lama).
-  final XFile? bannerFile;
-
-  final bool isUploading;
-  final VoidCallback onPick;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildForm(BuildContext context, EventModel event) {
     final theme = Theme.of(context);
-    final hasBanner = bannerFile != null || existingBannerUrl != null;
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+    final sold = event.ticketTypes.fold<int>(0, (s, t) => s + t.sold);
+    final quota = event.ticketTypes.fold<int>(0, (s, t) => s + t.quota);
+    final revenue =
+        event.ticketTypes.fold<double>(0, (s, t) => s + (t.sold * t.price));
+    final isCancelled = event.status == EventStatus.dibatalkan;
 
-    return Semantics(
-      label: hasBanner ? 'Banner dipilih' : 'Pilih banner acara',
-      button: true,
-      child: GestureDetector(
-        onTap: isUploading ? null : onPick,
-        child: Container(
-          height: 180,
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: theme.colorScheme.outlineVariant,
-              width: 1,
-            ),
-          ),
-          child: isUploading
-              ? const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 8),
-                      Text('Mengunggah banner...'),
-                    ],
-                  ),
-                )
-              : bannerFile != null
-                  // Tampilkan file baru yang dipilih
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(11),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Image.file(
-                            File(bannerFile!.path),
-                            fit: BoxFit.cover,
-                          ),
-                          Positioned(
-                            bottom: 8,
-                            right: 8,
-                            child: _GantiLabel(),
-                          ),
-                        ],
-                      ),
-                    )
-                  : existingBannerUrl != null
-                      // Tampilkan banner yang sudah ada via CachedNetworkImage
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: Stack(
-                            fit: StackFit.expand,
+    return ResponsiveCenter(
+      maxWidth: 740,
+      child: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+          children: [
+            // ── Ringkasan Performa Acara ──────────────────────────────────
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('Statistik Acara', style: theme.textTheme.titleMedium),
+                        StatusBadge.event(context, event.status),
+                      ],
+                    ),
+                    const Divider(height: 20),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              CachedNetworkImage(
-                                imageUrl: existingBannerUrl!,
-                                fit: BoxFit.cover,
-                                placeholder: (context, url) => const Center(
-                                  child: CircularProgressIndicator(),
-                                ),
-                                errorWidget: (context, url, error) =>
-                                    const Center(
-                                  child: Icon(
-                                    Icons.broken_image_outlined,
-                                    size: 48,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                bottom: 8,
-                                right: 8,
-                                child: _GantiLabel(),
+                              Text('Tiket Terjual', style: theme.textTheme.bodySmall),
+                              Text(
+                                '$sold / $quota',
+                                style: theme.textTheme.titleLarge,
                               ),
                             ],
                           ),
-                        )
-                      // Belum ada banner
-                      : Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.add_photo_alternate_outlined,
-                              size: 48,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Pilih Banner Acara',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Opsional — dari galeri',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
                         ),
-        ),
-      ),
-    );
-  }
-}
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Total Pendapatan', style: theme.textTheme.bodySmall),
+                              Text(
+                                AppFormatters.formatCurrency(revenue),
+                                style: theme.textTheme.titleLarge?.copyWith(
+                                  color: cs.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _isExportingCsv
+                                ? null
+                                : () => _exportCsv(event),
+                            icon: _isExportingCsv
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.download_rounded, size: 18),
+                            label: Text(
+                              _isExportingCsv ? 'Mengekspor...' : 'Ekspor CSV',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => context.push(AppRoutes.pemindaiQr),
+                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                            label: const Text('Pindai QR'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
 
-// ---------------------------------------------------------------------------
-// Label "Ganti" yang ditampilkan di atas banner
-// ---------------------------------------------------------------------------
+            const SectionHeader(title: 'Banner Acara'),
+            const SizedBox(height: 8),
+            EventBannerPicker(
+              bannerUrl: _bannerUrl,
+              category: _selectedCategory,
+              onChanged: (val) => setState(() => _bannerUrl = val),
+            ),
+            const SizedBox(height: 20),
 
-class _GantiLabel extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.edit_outlined, color: Colors.white, size: 14),
-          SizedBox(width: 4),
-          Text(
-            'Ganti',
-            style: TextStyle(color: Colors.white, fontSize: 12),
-          ),
-        ],
-      ),
-    );
-  }
-}
+            const SectionHeader(title: 'Detail Acara'),
+            const SizedBox(height: 10),
+            TextFormField(
+              controller: _nameController,
+              enabled: !isCancelled,
+              decoration: const InputDecoration(labelText: 'Nama Acara'),
+              validator: (v) =>
+                  Validators.validateRequired(v, fieldName: 'Nama acara'),
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _descController,
+              enabled: !isCancelled,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Deskripsi Acara',
+                alignLabelWithHint: true,
+              ),
+              validator: (v) =>
+                  Validators.validateRequired(v, fieldName: 'Deskripsi'),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedCategory,
+              decoration: const InputDecoration(labelText: 'Kategori'),
+              items: kEventCategories
+                  .map(
+                    (cat) => DropdownMenuItem(
+                      value: cat,
+                      child: Text(CategoryBadge.labelFor(cat)),
+                    ),
+                  )
+                  .toList(),
+              onChanged: isCancelled
+                  ? null
+                  : (v) {
+                      if (v != null) setState(() => _selectedCategory = v);
+                    },
+            ),
+            const SizedBox(height: 14),
+            DateTimeFormField(
+              label: 'Waktu Mulai',
+              value: _startDate,
+              onChanged: (d) => setState(() => _startDate = d),
+            ),
+            const SizedBox(height: 14),
+            DateTimeFormField(
+              label: 'Waktu Selesai',
+              value: _endDate,
+              onChanged: (d) => setState(() => _endDate = d),
+              validator: (v) {
+                if (v == null) return 'Waktu selesai wajib diisi.';
+                if (_startDate != null && !v.isAfter(_startDate!)) {
+                  return 'Waktu selesai harus setelah waktu mulai.';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _locationController,
+              enabled: !isCancelled,
+              decoration: const InputDecoration(labelText: 'Lokasi / Venue'),
+              validator: (v) =>
+                  Validators.validateRequired(v, fieldName: 'Lokasi'),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedCity,
+              decoration: const InputDecoration(labelText: 'Kota'),
+              items: kEventCities
+                  .map((city) => DropdownMenuItem(value: city, child: Text(city)))
+                  .toList(),
+              onChanged: isCancelled
+                  ? null
+                  : (v) {
+                      if (v != null) setState(() => _selectedCity = v);
+                    },
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Aktifkan Peta Kursi Interaktif'),
+              value: _hasSeatMap,
+              onChanged: isCancelled
+                  ? null
+                  : (val) => setState(() => _hasSeatMap = val),
+            ),
+            const SizedBox(height: 18),
 
-// ---------------------------------------------------------------------------
-// Widget field tanggal & waktu
-// ---------------------------------------------------------------------------
-
-class _DateTimeField extends StatelessWidget {
-  const _DateTimeField({
-    required this.label,
-    required this.value,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final String label;
-  final String? value;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Semantics(
-      label: '$label: ${value ?? "Belum dipilih"}',
-      button: true,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: InputDecorator(
-          decoration: InputDecoration(
-            labelText: label,
-            prefixIcon: Icon(icon),
-            suffixIcon: const Icon(Icons.arrow_drop_down),
-          ),
-          child: Text(
-            value ?? 'Pilih tanggal dan waktu',
-            style: value != null
-                ? theme.textTheme.bodyMedium
-                : theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+            SectionHeader(
+              title: 'Jenis Tiket',
+              actionLabel: isCancelled ? null : '+ Tambah Jenis',
+              onAction: isCancelled ? null : _addTicketType,
+            ),
+            const SizedBox(height: 8),
+            ..._ticketTypes.asMap().entries.map(
+                  (entry) => TicketTypeFormCard(
+                    index: entry.key,
+                    data: entry.value,
+                    canRemove: !isCancelled &&
+                        _ticketTypes.length > 1 &&
+                        entry.value.existingSold == 0,
+                    onRemove: () => _removeTicketType(entry.key),
                   ),
-          ),
-        ),
-      ),
-    );
-  }
-}
+                ),
 
-// ---------------------------------------------------------------------------
-// Widget header seksi
-// ---------------------------------------------------------------------------
-
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      title,
-      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Widget tampilan error dengan tombol coba lagi
-// ---------------------------------------------------------------------------
-
-class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.pesan, required this.onRetry});
-
-  final String pesan;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.error_outline,
-              size: 64,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              pesan,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Coba Lagi'),
-            ),
+            if (!isCancelled) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _isSaving ? null : () => _saveChanges(event),
+                  icon: _isSaving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(
+                    _isSaving ? 'Menyimpan...' : 'Simpan Perubahan',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 28),
+              Card(
+                margin: EdgeInsets.zero,
+                color: c.dangerContainer.withValues(alpha: 0.45),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Zona Berbahaya',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: c.danger,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Membatalkan acara akan menonaktifkan penjualan tiket dan mengirim notifikasi pembatalan ke pemesan.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: c.danger,
+                            side: BorderSide(color: c.danger),
+                          ),
+                          onPressed: _isCancelling
+                              ? null
+                              : () => _confirmCancelEvent(event),
+                          icon: const Icon(Icons.cancel_outlined),
+                          label: Text(
+                            _isCancelling ? 'Membatalkan...' : 'Batalkan Acara',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -2,20 +2,27 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../../core/exceptions/app_exception.dart';
+import '../../../core/theme/theme_provider.dart';
 import '../../../shared/models/enums.dart';
 import '../../../shared/models/user_model.dart';
+import '../../../shared/services/fcm_service.dart';
+import '../../../shared/services/ticket_cache_service.dart';
 import '../domain/auth_repository.dart';
 
 /// Implementasi [AuthRepository] menggunakan Firebase Authentication dan Firestore.
-///
-/// Menangkap [FirebaseAuthException] dan melempar kembali sebagai [AppException]
-/// yang sesuai agar UI dapat menampilkan pesan error yang tepat.
 class FirebaseAuthRepository implements AuthRepository {
   final FirebaseAuth _auth;
   final FirebaseFirestore _firestore;
   final GoogleSignIn _googleSignIn;
+
+  static const String _googleWebClientId = String.fromEnvironment(
+    'GOOGLE_WEB_CLIENT_ID',
+    defaultValue:
+        '222352522047-ubfle43cgn8c2j7nekmtol4go57t8dpd.apps.googleusercontent.com',
+  );
 
   FirebaseAuthRepository({
     FirebaseAuth? auth,
@@ -24,27 +31,8 @@ class FirebaseAuthRepository implements AuthRepository {
   })  : _auth = auth ?? FirebaseAuth.instance,
         _firestore = firestore ?? FirebaseFirestore.instance,
         _googleSignIn = googleSignIn ??
-            GoogleSignIn(
-              // clientId diperlukan untuk Google Sign-In di Web.
-              // Dapatkan dari Google Cloud Console → APIs & Services → Credentials
-              // → OAuth 2.0 Client IDs → Web client
-              clientId: kIsWeb
-                  ? '222352522047-ubfle43cgn8c2j7nekmtol4go57t8dpd.apps.googleusercontent.com'
-                  : null,
-            );
+            GoogleSignIn(clientId: kIsWeb ? _googleWebClientId : null);
 
-  // ─── Helpers ──────────────────────────────────────────────────────────────
-
-  /// Mengambil data [UserModel] dari Firestore berdasarkan UID.
-  Future<UserModel> _getUserFromFirestore(String uid) async {
-    final doc = await _firestore.collection('users').doc(uid).get();
-    if (!doc.exists) {
-      throw const ServerException('Data pengguna tidak ditemukan.');
-    }
-    return UserModel.fromFirestore(doc);
-  }
-
-  /// Menyimpan data pengguna baru ke Firestore.
   Future<void> _createUserDocument(UserModel user) async {
     await _firestore
         .collection('users')
@@ -52,7 +40,6 @@ class FirebaseAuthRepository implements AuthRepository {
         .set(user.toFirestore());
   }
 
-  /// Memperbarui waktu terakhir aktif pengguna di Firestore.
   Future<void> _updateLastActiveAt(String uid) async {
     try {
       await _firestore.collection('users').doc(uid).update({
@@ -60,21 +47,48 @@ class FirebaseAuthRepository implements AuthRepository {
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       });
     } catch (_) {
-      // Abaikan error — tidak kritis
+      // Abaikan error non-kritis
     }
   }
 
-  /// Memeriksa apakah pengguna tidak aktif lebih dari 30 hari.
-  ///
-  /// Mengembalikan `true` jika [lastActiveAt] lebih dari 30 hari yang lalu.
-  /// Jika [lastActiveAt] null (pengguna lama sebelum fitur ini), tidak dikunci.
   bool _isInactiveFor30Days(DateTime? lastActiveAt) {
     if (lastActiveAt == null) return false;
-    final inactiveDuration = DateTime.now().difference(lastActiveAt);
-    return inactiveDuration.inDays >= 30;
+    return DateTime.now().difference(lastActiveAt).inDays >= 30;
   }
 
-  /// Memetakan kode error [FirebaseAuthException] ke [AppException] yang sesuai.
+  // ── Rate limiting lokal per email via Hive (aman tanpa query Firestore publik)
+  String _lockKey(String email) => 'lock_${email.trim().toLowerCase()}';
+  String _attemptsKey(String email) => 'attempts_${email.trim().toLowerCase()}';
+
+  bool _isLocallyLocked(String email) {
+    if (!Hive.isBoxOpen(kAppSettingsBoxName)) return false;
+    final box = Hive.box<dynamic>(kAppSettingsBoxName);
+    final raw = box.get(_lockKey(email)) as String?;
+    if (raw == null) return false;
+    final lockedUntil = DateTime.tryParse(raw);
+    return lockedUntil != null && DateTime.now().isBefore(lockedUntil);
+  }
+
+  Future<void> _recordFailedAttempt(String email) async {
+    if (!Hive.isBoxOpen(kAppSettingsBoxName)) return;
+    final box = Hive.box<dynamic>(kAppSettingsBoxName);
+    final attempts = ((box.get(_attemptsKey(email)) as int?) ?? 0) + 1;
+    await box.put(_attemptsKey(email), attempts);
+    if (attempts >= 5) {
+      await box.put(
+        _lockKey(email),
+        DateTime.now().add(const Duration(minutes: 15)).toIso8601String(),
+      );
+    }
+  }
+
+  Future<void> _clearFailedAttempts(String email) async {
+    if (!Hive.isBoxOpen(kAppSettingsBoxName)) return;
+    final box = Hive.box<dynamic>(kAppSettingsBoxName);
+    await box.delete(_attemptsKey(email));
+    await box.delete(_lockKey(email));
+  }
+
   AppException _mapFirebaseAuthException(FirebaseAuthException e) {
     switch (e.code) {
       case 'email-already-in-use':
@@ -88,7 +102,6 @@ class FirebaseAuthRepository implements AuthRepository {
       case 'invalid-credential':
         return const InvalidCredentialsException();
       case 'user-disabled':
-        return const AccountLockedException();
       case 'too-many-requests':
         return const AccountLockedException();
       case 'network-request-failed':
@@ -97,8 +110,6 @@ class FirebaseAuthRepository implements AuthRepository {
         return ServerException(e.message ?? 'Terjadi kesalahan autentikasi.');
     }
   }
-
-  // ─── AuthRepository implementation ───────────────────────────────────────
 
   @override
   Future<UserModel> registerWithEmail(
@@ -109,62 +120,67 @@ class FirebaseAuthRepository implements AuthRepository {
   ) async {
     try {
       final credential = await _auth.createUserWithEmailAndPassword(
-        email: email,
+        email: email.trim(),
         password: password,
       );
 
       final firebaseUser = credential.user!;
-
-      // Kirim email verifikasi
-      await firebaseUser.sendEmailVerification();
-
       final now = DateTime.now();
       final user = UserModel(
         id: firebaseUser.uid,
-        name: name,
-        email: email,
-        phone: phone,
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
         role: UserRole.pengguna,
         createdAt: now,
         updatedAt: now,
         lastActiveAt: now,
       );
 
+      // Tulis dokumen user SEBELUM mengirim email verifikasi agar stream
+      // authStateChanges tidak mengalami race condition.
       await _createUserDocument(user);
+
+      try {
+        await firebaseUser.sendEmailVerification();
+      } catch (_) {
+        // Kegagalan kirim email verifikasi tidak menggagalkan akun yang sudah dibuat
+      }
+
       return user;
     } on FirebaseAuthException catch (e) {
       throw _mapFirebaseAuthException(e);
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat mendaftar.');
+    } catch (_) {
+      throw const ServerException('Terjadi kesalahan saat mendaftar.');
     }
   }
 
   @override
   Future<UserModel> signInWithEmail(String email, String password) async {
+    final trimmedEmail = email.trim();
+    if (_isLocallyLocked(trimmedEmail)) {
+      throw const AccountLockedException();
+    }
+
     try {
       final credential = await _auth.signInWithEmailAndPassword(
-        email: email,
+        email: trimmedEmail,
         password: password,
       );
 
       final firebaseUser = credential.user!;
+      final doc =
+          await _firestore.collection('users').doc(firebaseUser.uid).get();
 
-      // Akun dianggap terverifikasi secara otomatis
-      // (pengecekan emailVerified dinonaktifkan)
-
-      // Cek apakah dokumen user ada di Firestore, jika tidak buat baru
-      final doc = await _firestore.collection('users').doc(firebaseUser.uid).get();
-      
       UserModel user;
       if (!doc.exists) {
-        // Auto-create dokumen user jika belum ada
         final now = DateTime.now();
         user = UserModel(
           id: firebaseUser.uid,
           name: firebaseUser.displayName ?? '',
-          email: firebaseUser.email ?? email,
+          email: firebaseUser.email ?? trimmedEmail,
           phone: '',
           photoUrl: firebaseUser.photoURL,
           role: UserRole.pengguna,
@@ -177,73 +193,26 @@ class FirebaseAuthRepository implements AuthRepository {
         user = UserModel.fromFirestore(doc);
       }
 
-      // Periksa apakah akun dikunci
       if (user.lockedUntil != null &&
           DateTime.now().isBefore(user.lockedUntil!)) {
         await _auth.signOut();
         throw const AccountLockedException();
       }
 
-      // Reset penghitung percobaan gagal jika berhasil masuk
-      if (user.failedLoginAttempts > 0) {
-        await _firestore.collection('users').doc(user.id).update({
-          'failedLoginAttempts': 0,
-          'lockedUntil': null,
-          'lastActiveAt': Timestamp.fromDate(DateTime.now()),
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
-        });
-      } else {
-        // Perbarui lastActiveAt meskipun tidak ada percobaan gagal
-        await _updateLastActiveAt(user.id);
-      }
-
+      await _clearFailedAttempts(trimmedEmail);
+      await _updateLastActiveAt(user.id);
       return user;
     } on FirebaseAuthException catch (e) {
-      // Catat percobaan gagal jika kredensial tidak valid
       if (e.code == 'user-not-found' ||
           e.code == 'wrong-password' ||
           e.code == 'invalid-credential') {
-        await _incrementFailedLoginAttempts(email);
+        await _recordFailedAttempt(trimmedEmail);
       }
       throw _mapFirebaseAuthException(e);
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat masuk.');
-    }
-  }
-
-  /// Menambah penghitung percobaan masuk gagal dan mengunci akun jika perlu.
-  Future<void> _incrementFailedLoginAttempts(String email) async {
-    try {
-      final query = await _firestore
-          .collection('users')
-          .where('email', isEqualTo: email)
-          .limit(1)
-          .get();
-
-      if (query.docs.isEmpty) return;
-
-      final doc = query.docs.first;
-      final currentAttempts =
-          (doc.data()['failedLoginAttempts'] as int?) ?? 0;
-      final newAttempts = currentAttempts + 1;
-
-      final Map<String, dynamic> updates = {
-        'failedLoginAttempts': newAttempts,
-        'updatedAt': Timestamp.fromDate(DateTime.now()),
-      };
-
-      // Kunci akun selama 15 menit setelah 5 percobaan gagal
-      if (newAttempts >= 5) {
-        updates['lockedUntil'] = Timestamp.fromDate(
-          DateTime.now().add(const Duration(minutes: 15)),
-        );
-      }
-
-      await doc.reference.update(updates);
     } catch (_) {
-      // Abaikan error saat mencatat percobaan gagal
+      throw const ServerException('Terjadi kesalahan saat masuk.');
     }
   }
 
@@ -266,13 +235,10 @@ class FirebaseAuthRepository implements AuthRepository {
 
       final userCredential = await _auth.signInWithCredential(credential);
       final firebaseUser = userCredential.user!;
-
-      // Periksa apakah pengguna sudah ada di Firestore
       final doc =
           await _firestore.collection('users').doc(firebaseUser.uid).get();
 
       if (!doc.exists) {
-        // Buat dokumen pengguna baru untuk Google Sign-In pertama kali
         final now = DateTime.now();
         final user = UserModel(
           id: firebaseUser.uid,
@@ -289,7 +255,6 @@ class FirebaseAuthRepository implements AuthRepository {
         return user;
       }
 
-      // Perbarui lastActiveAt untuk pengguna Google yang sudah ada
       final existingUser = UserModel.fromFirestore(doc);
       await _updateLastActiveAt(existingUser.id);
       return existingUser;
@@ -297,20 +262,21 @@ class FirebaseAuthRepository implements AuthRepository {
       throw _mapFirebaseAuthException(e);
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat masuk dengan Google.');
+    } catch (_) {
+      throw const ServerException('Terjadi kesalahan saat masuk dengan Google.');
     }
   }
 
   @override
   Future<void> sendPasswordResetEmail(String email) async {
     try {
-      await _auth.sendPasswordResetEmail(email: email);
+      await _auth.sendPasswordResetEmail(email: email.trim());
     } on FirebaseAuthException catch (e) {
       throw _mapFirebaseAuthException(e);
-    } catch (e) {
-      throw ServerException(
-          'Terjadi kesalahan saat mengirim email reset kata sandi.');
+    } catch (_) {
+      throw const ServerException(
+        'Terjadi kesalahan saat mengirim email reset kata sandi.',
+      );
     }
   }
 
@@ -326,36 +292,40 @@ class FirebaseAuthRepository implements AuthRepository {
       throw _mapFirebaseAuthException(e);
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException(
-          'Terjadi kesalahan saat mengirim email verifikasi.');
+    } catch (_) {
+      throw const ServerException(
+        'Terjadi kesalahan saat mengirim email verifikasi.',
+      );
     }
   }
 
   @override
   Future<void> signOut() async {
     try {
+      await FcmService.instance.reset(clearTokenForUserId: _auth.currentUser?.uid);
+      await TicketCacheService().clearAll();
       await Future.wait([
         _auth.signOut(),
         _googleSignIn.signOut(),
       ]);
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat keluar.');
+    } catch (_) {
+      throw const ServerException('Terjadi kesalahan saat keluar.');
     }
   }
 
   @override
   Stream<UserModel?> get authStateChanges {
-    return _auth.authStateChanges().asyncMap((firebaseUser) async {
-      if (firebaseUser == null) return null;
-      try {
-        final doc = await _firestore.collection('users').doc(firebaseUser.uid).get();
+    return _auth.authStateChanges().asyncExpand((firebaseUser) {
+      if (firebaseUser == null) return Stream.value(null);
 
-        UserModel user;
+      return _firestore
+          .collection('users')
+          .doc(firebaseUser.uid)
+          .snapshots()
+          .asyncMap((doc) async {
         if (!doc.exists) {
-          // Auto-create dokumen jika belum ada (misal akun lama / seed)
           final now = DateTime.now();
-          user = UserModel(
+          final fallback = UserModel(
             id: firebaseUser.uid,
             name: firebaseUser.displayName ?? '',
             email: firebaseUser.email ?? '',
@@ -366,13 +336,11 @@ class FirebaseAuthRepository implements AuthRepository {
             updatedAt: now,
             lastActiveAt: now,
           );
-          await _createUserDocument(user);
-          return user;
+          await _createUserDocument(fallback);
+          return fallback;
         }
 
-        user = UserModel.fromFirestore(doc);
-
-        // Req 11.3: Auto-logout setelah 30 hari tidak aktif
+        final user = UserModel.fromFirestore(doc);
         if (_isInactiveFor30Days(user.lastActiveAt)) {
           await Future.wait([
             _auth.signOut(),
@@ -380,11 +348,8 @@ class FirebaseAuthRepository implements AuthRepository {
           ]);
           return null;
         }
-
         return user;
-      } catch (_) {
-        return null;
-      }
+      });
     });
   }
 }

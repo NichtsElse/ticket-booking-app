@@ -70,4 +70,37 @@ class AppFormatters {
     if (amount == 0) return 'Gratis';
     return formatCurrency(amount);
   }
+
+  /// Memformat [date] ke format ringkas: "dd MMM yyyy".
+  static String formatShortDate(DateTime date) {
+    return DateFormat('dd MMM yyyy', 'id_ID').format(date);
+  }
+
+  /// Memformat [date] ke format lengkap dengan hari: "EEEE, dd MMMM yyyy".
+  static String formatDayAndDate(DateTime date) {
+    return DateFormat('EEEE, dd MMMM yyyy', 'id_ID').format(date);
+  }
+
+  /// Memformat waktu saja: "HH:mm WIB".
+  static String formatTime(DateTime date) {
+    return '${DateFormat('HH:mm', 'id_ID').format(date)} WIB';
+  }
+
+  /// Memformat [amount] secara ringkas untuk kartu KPI (mis. "Rp 1,5jt", "Rp 250rb").
+  static String formatCompactCurrency(double amount) {
+    if (amount == 0) return 'Gratis';
+    if (amount >= 1000000000) {
+      final m = amount / 1000000000;
+      return 'Rp ${m.toStringAsFixed(m.truncateToDouble() == m ? 0 : 1).replaceAll('.', ',')}M';
+    }
+    if (amount >= 1000000) {
+      final jt = amount / 1000000;
+      return 'Rp ${jt.toStringAsFixed(jt.truncateToDouble() == jt ? 0 : 1).replaceAll('.', ',')}jt';
+    }
+    if (amount >= 1000) {
+      final rb = amount / 1000;
+      return 'Rp ${rb.toStringAsFixed(rb.truncateToDouble() == rb ? 0 : 0)}rb';
+    }
+    return formatCurrency(amount);
+  }
 }

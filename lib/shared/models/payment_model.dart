@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'firestore_parse_utils.dart';
+
 /// Model data untuk transaksi pembayaran.
 /// Koleksi Firestore: `payments/{paymentId}`
 class PaymentModel {
@@ -7,22 +9,11 @@ class PaymentModel {
   final String bookingId;
   final String userId;
   final double amount;
-
-  /// Metode pembayaran: virtual_account | gopay | ovo | dana | credit_card
   final String method;
-
-  /// Order ID yang dikirim ke Midtrans
   final String midtransOrderId;
-
-  /// Snap token dari Midtrans (opsional, diisi saat transaksi dibuat)
   final String? snapToken;
-
-  /// Status pembayaran dari Midtrans: pending | settlement | cancel | expire | deny
   final String status;
-
   final DateTime createdAt;
-
-  /// Waktu pembayaran berhasil dikonfirmasi; null jika belum settlement
   final DateTime? settledAt;
 
   const PaymentModel({
@@ -38,36 +29,31 @@ class PaymentModel {
     this.settledAt,
   });
 
-  /// Apakah pembayaran sudah berhasil (settlement)
   bool get isSettled => status == 'settlement';
-
-  /// Apakah pembayaran masih menunggu
   bool get isPending => status == 'pending';
-
-  /// Apakah pembayaran gagal (cancel | expire | deny)
   bool get isFailed =>
       status == 'cancel' || status == 'expire' || status == 'deny';
 
-  /// Membuat [PaymentModel] dari dokumen Firestore.
   factory PaymentModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return PaymentModel.fromMap(data, id: doc.id);
+  }
+
+  factory PaymentModel.fromMap(Map<String, dynamic> data, {String? id}) {
     return PaymentModel(
-      id: doc.id,
-      bookingId: data['bookingId'] as String,
-      userId: data['userId'] as String,
-      amount: (data['amount'] as num).toDouble(),
-      method: data['method'] as String,
-      midtransOrderId: data['midtransOrderId'] as String,
+      id: id ?? (data['id'] as String? ?? ''),
+      bookingId: (data['bookingId'] as String?) ?? '',
+      userId: (data['userId'] as String?) ?? '',
+      amount: (data['amount'] as num?)?.toDouble() ?? 0.0,
+      method: (data['method'] as String?) ?? '',
+      midtransOrderId: (data['midtransOrderId'] as String?) ?? '',
       snapToken: data['snapToken'] as String?,
-      status: data['status'] as String? ?? 'pending',
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
-      settledAt: data['settledAt'] != null
-          ? (data['settledAt'] as Timestamp).toDate()
-          : null,
+      status: (data['status'] as String?) ?? 'pending',
+      createdAt: parseDateTime(data['createdAt']),
+      settledAt: parseNullableDateTime(data['settledAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'bookingId': bookingId,
@@ -78,12 +64,25 @@ class PaymentModel {
       'snapToken': snapToken,
       'status': status,
       'createdAt': Timestamp.fromDate(createdAt),
-      'settledAt':
-          settledAt != null ? Timestamp.fromDate(settledAt!) : null,
+      'settledAt': settledAt != null ? Timestamp.fromDate(settledAt!) : null,
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'bookingId': bookingId,
+      'userId': userId,
+      'amount': amount,
+      'method': method,
+      'midtransOrderId': midtransOrderId,
+      'snapToken': snapToken,
+      'status': status,
+      'createdAt': createdAt.toIso8601String(),
+      'settledAt': settledAt?.toIso8601String(),
+    };
+  }
+
   PaymentModel copyWith({
     String? id,
     String? bookingId,
@@ -117,10 +116,30 @@ class PaymentModel {
       identical(this, other) ||
       other is PaymentModel &&
           runtimeType == other.runtimeType &&
-          id == other.id;
+          id == other.id &&
+          bookingId == other.bookingId &&
+          userId == other.userId &&
+          amount == other.amount &&
+          method == other.method &&
+          midtransOrderId == other.midtransOrderId &&
+          snapToken == other.snapToken &&
+          status == other.status &&
+          createdAt == other.createdAt &&
+          settledAt == other.settledAt;
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hash(
+        id,
+        bookingId,
+        userId,
+        amount,
+        method,
+        midtransOrderId,
+        snapToken,
+        status,
+        createdAt,
+        settledAt,
+      );
 
   @override
   String toString() =>

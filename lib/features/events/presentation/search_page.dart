@@ -3,24 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:shimmer/shimmer.dart';
 
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
+import '../../../shared/widgets/app_state_views.dart';
 import '../../../shared/widgets/event_card.dart';
+import '../../../shared/widgets/responsive_center.dart';
+import '../../../shared/widgets/status_badge.dart';
 import '../domain/event_provider.dart';
 import '../domain/event_repository.dart';
 
-/// Halaman pencarian dan filter acara.
-///
-/// Fitur:
-/// - Kolom pencarian dengan debounce 500ms
-/// - Panel filter (kategori, rentang tanggal, rentang harga, kota)
-/// - Hasil pencarian real-time menggunakan [searchEventsProvider]
-/// - Pesan kosong jika tidak ada hasil
-/// - Loading indicator saat pencarian berjalan
-/// - Tombol "Hapus Filter" untuk reset semua filter
-///
-/// Requirements: 3.2, 3.3, 3.4, 3.5
+/// Halaman pencarian dan penyaringan acara dengan infinite scroll & filter terpadu.
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
 
@@ -29,885 +22,584 @@ class SearchPage extends ConsumerStatefulWidget {
 }
 
 class _SearchPageState extends ConsumerState<SearchPage> {
-  final TextEditingController _searchController = TextEditingController();
-  Timer? _debounceTimer;
+  final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
+  Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController.text = ref.read(searchFilterProvider).searchQuery ?? '';
+    _searchController.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _scrollController.addListener(_onScroll);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(paginatedEventsProvider.notifier).refresh();
+    });
+  }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
-    _debounceTimer?.cancel();
+    _scrollController.dispose();
     super.dispose();
   }
 
-  /// Dipanggil setiap kali teks di kolom pencarian berubah.
-  /// Menerapkan debounce 500ms sebelum memperbarui filter.
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final threshold = _scrollController.position.maxScrollExtent - 200;
+    if (_scrollController.position.pixels >= threshold) {
+      ref.read(paginatedEventsProvider.notifier).loadMore();
+    }
+  }
+
   void _onSearchChanged(String value) {
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 500), () {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 400), () {
       ref
           .read(searchFilterProvider.notifier)
           .updateSearchQuery(value.trim().isEmpty ? null : value.trim());
     });
   }
 
-  /// Membuka bottom sheet panel filter.
-  void _openFilterPanel() {
-    showModalBottomSheet<void>(
+  void _clearSearch() {
+    _debounce?.cancel();
+    _searchController.clear();
+    ref.read(searchFilterProvider.notifier).updateSearchQuery(null);
+  }
+
+  Future<void> _openFilterSheet() async {
+    final currentFilter = ref.read(searchFilterProvider);
+    final result = await showModalBottomSheet<EventFilter>(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => const _FilterBottomSheet(),
+      useSafeArea: true,
+      builder: (_) => _FilterBottomSheet(initialFilter: currentFilter),
     );
+    if (result == null) return;
+
+    final notifier = ref.read(searchFilterProvider.notifier);
+    notifier.updateCategory(result.category);
+    notifier.updateCity(result.city);
+    notifier.updateDateRange(result.startDateFrom, result.startDateTo);
+    notifier.updatePriceRange(result.minPrice, result.maxPrice);
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    ref.listen<EventFilter>(searchFilterProvider, (prev, next) {
+      if (prev != next) {
+        ref.read(paginatedEventsProvider.notifier).refresh();
+      }
+    });
+
     final filter = ref.watch(searchFilterProvider);
-    final hasActiveFilter = !filter.isEmpty;
+    final paginatedState = ref.watch(paginatedEventsProvider);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Cari Acara'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(64),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: Row(
-              children: [
-                // ── Kolom pencarian ──────────────────────────────────────
-                Expanded(
-                  child: Semantics(
-                    label: 'Kolom pencarian acara',
+        title: const Text('Jelajahi Acara'),
+        actions: [
+          IconButton(
+            tooltip: 'Filter acara',
+            onPressed: _openFilterSheet,
+            icon: Badge(
+              isLabelVisible: !filter.isEmpty,
+              child: const Icon(Icons.tune_rounded),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: ResponsiveCenter(
+        child: Column(
+          children: [
+            // ── Search Bar & Filter Button ────────────────────────────────
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
                     child: TextField(
                       controller: _searchController,
                       onChanged: _onSearchChanged,
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
-                        hintText: 'Cari nama acara, penyelenggara, lokasi...',
-                        prefixIcon: const Icon(Icons.search_outlined),
+                        hintText: 'Cari nama acara, venue, atau kota...',
+                        prefixIcon: const Icon(Icons.search_rounded),
                         suffixIcon: _searchController.text.isNotEmpty
-                            ? Semantics(
-                                label: 'Hapus teks pencarian',
-                                button: true,
-                                child: IconButton(
-                                  icon: const Icon(Icons.clear),
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    _onSearchChanged('');
-                                  },
-                                ),
+                            ? IconButton(
+                                tooltip: 'Hapus pencarian',
+                                icon: const Icon(Icons.clear_rounded),
+                                onPressed: _clearSearch,
                               )
                             : null,
-                        filled: true,
-                        fillColor: theme.colorScheme.surfaceContainerHighest
-                            .withValues(alpha: 0.5),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
-                        ),
-                        contentPadding:
-                            const EdgeInsets.symmetric(vertical: 0),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                // ── Tombol filter ────────────────────────────────────────
-                Semantics(
-                  label: 'Buka panel filter',
-                  button: true,
-                  child: Badge(
-                    isLabelVisible: hasActiveFilter,
-                    child: IconButton(
-                      icon: Icon(
-                        Icons.tune_outlined,
-                        color: hasActiveFilter
-                            ? theme.colorScheme.primary
-                            : null,
-                      ),
-                      tooltip: 'Filter',
-                      style: IconButton.styleFrom(
-                        backgroundColor: hasActiveFilter
-                            ? theme.colorScheme.primaryContainer
-                            : theme.colorScheme.surfaceContainerHighest
-                                .withValues(alpha: 0.5),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: _openFilterPanel,
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: _openFilterSheet,
+                      icon: const Icon(Icons.filter_list_rounded, size: 20),
+                      label: const Text('Filter'),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+
+            // ── Active Filter Chips ───────────────────────────────────────
+            if (!filter.isEmpty)
+              _ActiveFilterBar(
+                filter: filter,
+                onClearCategory: () =>
+                    ref.read(searchFilterProvider.notifier).updateCategory(null),
+                onClearCity: () =>
+                    ref.read(searchFilterProvider.notifier).updateCity(null),
+                onClearDateRange: () => ref
+                    .read(searchFilterProvider.notifier)
+                    .updateDateRange(null, null),
+                onClearPriceRange: () => ref
+                    .read(searchFilterProvider.notifier)
+                    .updatePriceRange(null, null),
+                onResetAll: () {
+                  _searchController.clear();
+                  ref.read(searchFilterProvider.notifier).resetAll();
+                },
+              ),
+
+            // ── Results List ──────────────────────────────────────────────
+            Expanded(
+              child: _buildResultsBody(paginatedState, cs),
+            ),
+          ],
         ),
       ),
-      body: Column(
-        children: [
-          // ── Chip filter aktif + tombol hapus filter ──────────────────
-          if (hasActiveFilter) _ActiveFilterChips(filter: filter),
+    );
+  }
 
-          // ── Hasil pencarian ──────────────────────────────────────────
-          Expanded(
-            child: _SearchResults(
-              onEventTap: (id) => context.push('/acara/$id'),
+  Widget _buildResultsBody(PaginatedEventsState state, ColorScheme cs) {
+    if (state.isLoading) {
+      return ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: 5,
+        separatorBuilder: (_, __) => const SizedBox(height: 12),
+        itemBuilder: (_, __) => const EventCardSkeleton(),
+      );
+    }
+
+    if (state.errorMessage != null && state.events.isEmpty) {
+      return AppErrorState(
+        error: state.errorMessage!,
+        onRetry: () => ref.read(paginatedEventsProvider.notifier).refresh(),
+      );
+    }
+
+    if (state.events.isEmpty) {
+      return AppEmptyState(
+        icon: Icons.search_off_rounded,
+        title: 'Tidak ada acara yang cocok',
+        subtitle: 'Coba ubah kata kunci pencarian atau atur ulang filter Anda.',
+        actionLabel: 'Reset Filter',
+        onAction: () {
+          _searchController.clear();
+          ref.read(searchFilterProvider.notifier).resetAll();
+        },
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => ref.read(paginatedEventsProvider.notifier).refresh(),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 700;
+          if (!isWide) {
+            return ListView.separated(
+              controller: _scrollController,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              itemCount:
+                  state.events.length + (state.isLoadingMore ? 1 : 0),
+              separatorBuilder: (_, __) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                if (index >= state.events.length) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                final event = state.events[index];
+                return EventCard(
+                  event: event,
+                  onTap: () => context.push('/acara/${event.id}'),
+                );
+              },
+            );
+          }
+
+          final cols = constraints.maxWidth >= 980 ? 3 : 2;
+          return GridView.builder(
+            controller: _scrollController,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            itemCount: state.events.length + (state.isLoadingMore ? 1 : 0),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              mainAxisExtent: 146,
             ),
-          ),
-        ],
+            itemBuilder: (context, index) {
+              if (index >= state.events.length) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final event = state.events[index];
+              return EventCard(
+                event: event,
+                onTap: () => context.push('/acara/${event.id}'),
+              );
+            },
+          );
+        },
       ),
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Active filter chips
-// ---------------------------------------------------------------------------
-
-/// Menampilkan chip untuk setiap filter aktif dan tombol "Hapus Filter".
-class _ActiveFilterChips extends ConsumerWidget {
-  const _ActiveFilterChips({required this.filter});
-
+class _ActiveFilterBar extends StatelessWidget {
   final EventFilter filter;
+  final VoidCallback onClearCategory;
+  final VoidCallback onClearCity;
+  final VoidCallback onClearDateRange;
+  final VoidCallback onClearPriceRange;
+  final VoidCallback onResetAll;
+
+  const _ActiveFilterBar({
+    required this.filter,
+    required this.onClearCategory,
+    required this.onClearCity,
+    required this.onClearDateRange,
+    required this.onClearPriceRange,
+    required this.onResetAll,
+  });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final chips = <Widget>[];
-
-    if (filter.category != null) {
-      chips.add(_FilterChip(
-        label: _capitalizeFirst(filter.category!),
-        onDeleted: () => ref
-            .read(searchFilterProvider.notifier)
-            .updateCategory(null),
-      ));
-    }
-
-    if (filter.startDateFrom != null || filter.startDateTo != null) {
-      final from = filter.startDateFrom != null
-          ? DateFormat('dd/MM/yy').format(filter.startDateFrom!)
-          : '...';
-      final to = filter.startDateTo != null
-          ? DateFormat('dd/MM/yy').format(filter.startDateTo!)
-          : '...';
-      chips.add(_FilterChip(
-        label: '$from – $to',
-        onDeleted: () => ref
-            .read(searchFilterProvider.notifier)
-            .updateDateRange(null, null),
-      ));
-    }
-
-    if (filter.minPrice != null || filter.maxPrice != null) {
-      final fmt = NumberFormat.currency(
-          locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
-      final min =
-          filter.minPrice != null ? fmt.format(filter.minPrice) : 'Rp 0';
-      final max = filter.maxPrice != null
-          ? fmt.format(filter.maxPrice)
-          : 'Maks';
-      chips.add(_FilterChip(
-        label: '$min – $max',
-        onDeleted: () => ref
-            .read(searchFilterProvider.notifier)
-            .updatePriceRange(null, null),
-      ));
-    }
-
-    if (filter.city != null) {
-      chips.add(_FilterChip(
-        label: filter.city!,
-        onDeleted: () =>
-            ref.read(searchFilterProvider.notifier).updateCity(null),
-      ));
-    }
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Row(
         children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(children: chips),
+          if (filter.category != null) ...[
+            InputChip(
+              label: Text(CategoryBadge.labelFor(filter.category!)),
+              onDeleted: onClearCategory,
             ),
-          ),
-          Semantics(
-            label: 'Hapus semua filter',
-            button: true,
-            child: TextButton.icon(
-              onPressed: () =>
-                  ref.read(searchFilterProvider.notifier).resetAll(),
-              icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
-              label: const Text('Hapus Filter'),
-              style: TextButton.styleFrom(
-                foregroundColor: theme.colorScheme.error,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                textStyle: const TextStyle(fontSize: 12),
+            const SizedBox(width: 8),
+          ],
+          if (filter.city != null) ...[
+            InputChip(
+              label: Text(filter.city!),
+              onDeleted: onClearCity,
+            ),
+            const SizedBox(width: 8),
+          ],
+          if (filter.startDateFrom != null || filter.startDateTo != null) ...[
+            InputChip(
+              label: Text(
+                filter.startDateFrom != null && filter.startDateTo != null
+                    ? '${AppFormatters.formatShortDate(filter.startDateFrom!)} - ${AppFormatters.formatShortDate(filter.startDateTo!)}'
+                    : 'Rentang Tanggal',
               ),
+              onDeleted: onClearDateRange,
             ),
+            const SizedBox(width: 8),
+          ],
+          if (filter.minPrice != null || filter.maxPrice != null) ...[
+            InputChip(
+              label: Text(
+                filter.maxPrice == 0
+                    ? 'Gratis'
+                    : '${filter.minPrice != null ? AppFormatters.formatCompactCurrency(filter.minPrice!) : 'Rp 0'} - ${filter.maxPrice != null ? AppFormatters.formatCompactCurrency(filter.maxPrice!) : '∞'}',
+              ),
+              onDeleted: onClearPriceRange,
+            ),
+            const SizedBox(width: 8),
+          ],
+          TextButton(
+            onPressed: onResetAll,
+            child: const Text('Reset Semua'),
           ),
         ],
       ),
     );
   }
-
-  String _capitalizeFirst(String text) {
-    if (text.isEmpty) return text;
-    return text[0].toUpperCase() + text.substring(1);
-  }
 }
 
-/// Chip individual untuk satu filter aktif.
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({required this.label, required this.onDeleted});
+class _FilterBottomSheet extends StatefulWidget {
+  final EventFilter initialFilter;
 
-  final String label;
-  final VoidCallback onDeleted;
+  const _FilterBottomSheet({required this.initialFilter});
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: Chip(
-        label: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: theme.colorScheme.onPrimaryContainer,
-          ),
-        ),
-        backgroundColor: theme.colorScheme.primaryContainer,
-        deleteIcon: Icon(
-          Icons.close,
-          size: 14,
-          color: theme.colorScheme.onPrimaryContainer,
-        ),
-        onDeleted: onDeleted,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-      ),
-    );
-  }
+  State<_FilterBottomSheet> createState() => _FilterBottomSheetState();
 }
 
-// ---------------------------------------------------------------------------
-// Search results
-// ---------------------------------------------------------------------------
-
-/// Menampilkan hasil pencarian berdasarkan [searchEventsProvider].
-class _SearchResults extends ConsumerWidget {
-  const _SearchResults({required this.onEventTap});
-
-  final void Function(String id) onEventTap;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final searchAsync = ref.watch(searchEventsProvider);
-    final theme = Theme.of(context);
-
-    return searchAsync.when(
-      loading: () => _SearchSkeleton(),
-      error: (error, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline,
-                  color: theme.colorScheme.error, size: 48),
-              const SizedBox(height: 12),
-              Text(
-                'Gagal memuat hasil pencarian.',
-                style: theme.textTheme.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () => ref.invalidate(searchEventsProvider),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Coba Lagi'),
-              ),
-            ],
-          ),
-        ),
-      ),
-      data: (events) {
-        if (events.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.search_off_outlined,
-                    size: 64,
-                    color: theme.colorScheme.onSurfaceVariant
-                        .withValues(alpha: 0.5),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Tidak ada acara yang ditemukan. Coba ubah filter pencarian Anda.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          itemCount: events.length,
-          itemBuilder: (context, index) {
-            final event = events[index];
-            return EventCard(
-              event: event,
-              isHorizontal: false,
-              onTap: () => onEventTap(event.id),
-            );
-          },
-        );
-      },
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Search skeleton loading
-// ---------------------------------------------------------------------------
-
-class _SearchSkeleton extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      child: Column(
-        children: List.generate(5, (index) {
-          return Shimmer.fromColors(
-            baseColor: Colors.grey.shade300,
-            highlightColor: Colors.grey.shade100,
-            child: Container(
-              height: 110,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 110,
-                    decoration: const BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.only(
-                        topLeft: Radius.circular(12),
-                        bottomLeft: Radius.circular(12),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                              height: 14,
-                              width: double.infinity,
-                              color: Colors.white),
-                          const SizedBox(height: 6),
-                          Container(
-                              height: 12, width: 120, color: Colors.white),
-                          const SizedBox(height: 4),
-                          Container(
-                              height: 12, width: 100, color: Colors.white),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Filter bottom sheet
-// ---------------------------------------------------------------------------
-
-/// Panel filter yang ditampilkan sebagai bottom sheet.
-///
-/// Berisi:
-/// - Chips kategori
-/// - Date range picker
-/// - Slider rentang harga
-/// - Dropdown kota
-class _FilterBottomSheet extends ConsumerStatefulWidget {
-  const _FilterBottomSheet();
-
-  @override
-  ConsumerState<_FilterBottomSheet> createState() =>
-      _FilterBottomSheetState();
-}
-
-class _FilterBottomSheetState extends ConsumerState<_FilterBottomSheet> {
-  // Daftar kategori yang tersedia
-  static const List<_CategoryOption> _categories = [
-    _CategoryOption(label: 'Musik', value: 'musik'),
-    _CategoryOption(label: 'Olahraga', value: 'olahraga'),
-    _CategoryOption(label: 'Teater', value: 'teater'),
-    _CategoryOption(label: 'Seminar', value: 'seminar'),
-    _CategoryOption(label: 'Pameran', value: 'pameran'),
+class _FilterBottomSheetState extends State<_FilterBottomSheet> {
+  static const _categories = [
+    'musik',
+    'olahraga',
+    'teater',
+    'seminar',
+    'pameran',
   ];
 
-  // Daftar kota yang tersedia
-  static const List<String> _cities = [
+  static const _cities = [
     'Jakarta',
-    'Surabaya',
     'Bandung',
+    'Surabaya',
+    'Yogyakarta',
+    'Bali',
     'Medan',
     'Semarang',
     'Makassar',
-    'Yogyakarta',
-    'Bali',
-    'Palembang',
-    'Tangerang',
   ];
 
-  // Harga maksimum slider
-  static const double _maxSliderPrice = 5000000;
-
-  // State lokal panel filter (salinan dari provider, diterapkan saat "Terapkan")
-  late String? _selectedCategory;
-  late DateTime? _startDateFrom;
-  late DateTime? _startDateTo;
-  late RangeValues _priceRange;
-  late String? _selectedCity;
+  String? _selectedCategory;
+  String? _selectedCity;
+  DateTime? _dateFrom;
+  DateTime? _dateTo;
+  double? _minPrice;
+  double? _maxPrice;
 
   @override
   void initState() {
     super.initState();
-    final filter = ref.read(searchFilterProvider);
-    _selectedCategory = filter.category;
-    _startDateFrom = filter.startDateFrom;
-    _startDateTo = filter.startDateTo;
-    _priceRange = RangeValues(
-      filter.minPrice ?? 0,
-      filter.maxPrice ?? _maxSliderPrice,
-    );
-    _selectedCity = filter.city;
+    _selectedCategory = widget.initialFilter.category;
+    _selectedCity = widget.initialFilter.city;
+    _dateFrom = widget.initialFilter.startDateFrom;
+    _dateTo = widget.initialFilter.startDateTo;
+    _minPrice = widget.initialFilter.minPrice;
+    _maxPrice = widget.initialFilter.maxPrice;
   }
 
-  /// Membuka date range picker.
   Future<void> _pickDateRange() async {
     final now = DateTime.now();
     final picked = await showDateRangePicker(
       context: context,
-      firstDate: now,
+      firstDate: now.subtract(const Duration(days: 30)),
       lastDate: now.add(const Duration(days: 365 * 2)),
-      initialDateRange: (_startDateFrom != null && _startDateTo != null)
-          ? DateTimeRange(start: _startDateFrom!, end: _startDateTo!)
+      initialDateRange: _dateFrom != null && _dateTo != null
+          ? DateTimeRange(start: _dateFrom!, end: _dateTo!)
           : null,
-      helpText: 'Pilih Rentang Tanggal',
-      cancelText: 'Batal',
-      confirmText: 'Pilih',
-      saveText: 'Simpan',
-      locale: const Locale('id', 'ID'),
     );
     if (picked != null) {
       setState(() {
-        _startDateFrom = picked.start;
-        _startDateTo = picked.end;
+        _dateFrom = picked.start;
+        _dateTo = DateTime(
+          picked.end.year,
+          picked.end.month,
+          picked.end.day,
+          23,
+          59,
+        );
       });
     }
   }
 
-  /// Menerapkan filter ke provider dan menutup bottom sheet.
-  void _applyFilter() {
-    final notifier = ref.read(searchFilterProvider.notifier);
-    notifier.updateCategory(_selectedCategory);
-    notifier.updateDateRange(_startDateFrom, _startDateTo);
-    notifier.updatePriceRange(
-      _priceRange.start > 0 ? _priceRange.start : null,
-      _priceRange.end < _maxSliderPrice ? _priceRange.end : null,
-    );
-    notifier.updateCity(_selectedCity);
-    Navigator.of(context).pop();
-  }
-
-  /// Mereset semua filter lokal.
-  void _resetLocalFilter() {
+  void _reset() {
     setState(() {
       _selectedCategory = null;
-      _startDateFrom = null;
-      _startDateTo = null;
-      _priceRange = const RangeValues(0, _maxSliderPrice);
       _selectedCity = null;
+      _dateFrom = null;
+      _dateTo = null;
+      _minPrice = null;
+      _maxPrice = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final fmt = NumberFormat.currency(
-        locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
+    final c = context.appColors;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    return DraggableScrollableSheet(
-      initialChildSize: 0.85,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      expand: false,
-      builder: (context, scrollController) {
-        return Column(
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // ── Handle ──────────────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
+            Center(
               child: Container(
                 width: 40,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurfaceVariant
-                      .withValues(alpha: 0.3),
+                  color: c.subtleBorder,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
             ),
-
-            // ── Header ──────────────────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
-              child: Row(
-                children: [
-                  Text(
-                    'Filter Pencarian',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const Spacer(),
-                  Semantics(
-                    label: 'Reset semua filter',
-                    button: true,
-                    child: TextButton(
-                      onPressed: _resetLocalFilter,
-                      child: const Text('Reset'),
-                    ),
-                  ),
-                ],
-              ),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Filter Acara', style: theme.textTheme.headlineSmall),
+                TextButton(
+                  onPressed: _reset,
+                  child: const Text('Reset'),
+                ),
+              ],
             ),
+            const SizedBox(height: 12),
 
-            const Divider(height: 1),
-
-            // ── Konten filter ────────────────────────────────────────────
-            Expanded(
-              child: ListView(
-                controller: scrollController,
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                children: [
-                  // ── Kategori ─────────────────────────────────────────
-                  Text(
-                    'Kategori',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: _categories.map((cat) {
-                      final isSelected = _selectedCategory == cat.value;
-                      return Semantics(
-                        label: 'Kategori ${cat.label}',
-                        selected: isSelected,
-                        button: true,
-                        child: FilterChip(
-                          label: Text(cat.label),
-                          selected: isSelected,
-                          onSelected: (selected) {
-                            setState(() {
-                              _selectedCategory =
-                                  selected ? cat.value : null;
-                            });
-                          },
-                          selectedColor: theme.colorScheme.primaryContainer,
-                          checkmarkColor:
-                              theme.colorScheme.onPrimaryContainer,
-                          labelStyle: TextStyle(
-                            color: isSelected
-                                ? theme.colorScheme.onPrimaryContainer
-                                : null,
-                            fontWeight: isSelected
-                                ? FontWeight.w600
-                                : FontWeight.normal,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // ── Rentang Tanggal ───────────────────────────────────
-                  Text(
-                    'Rentang Tanggal',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Semantics(
-                    label: 'Pilih rentang tanggal acara',
-                    button: true,
-                    child: InkWell(
-                      onTap: _pickDateRange,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 14),
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: (_startDateFrom != null ||
-                                    _startDateTo != null)
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.outline,
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                          color: (_startDateFrom != null ||
-                                  _startDateTo != null)
-                              ? theme.colorScheme.primaryContainer
-                                  .withValues(alpha: 0.3)
-                              : null,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.calendar_today_outlined,
-                              size: 18,
-                              color: (_startDateFrom != null ||
-                                      _startDateTo != null)
-                                  ? theme.colorScheme.primary
-                                  : theme.colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _buildDateRangeLabel(),
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  color: (_startDateFrom != null ||
-                                          _startDateTo != null)
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            if (_startDateFrom != null ||
-                                _startDateTo != null)
-                              Semantics(
-                                label: 'Hapus filter tanggal',
-                                button: true,
-                                child: GestureDetector(
-                                  onTap: () {
-                                    setState(() {
-                                      _startDateFrom = null;
-                                      _startDateTo = null;
-                                    });
-                                  },
-                                  child: Icon(
-                                    Icons.close,
-                                    size: 16,
-                                    color: theme.colorScheme.primary,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // ── Rentang Harga ─────────────────────────────────────
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Rentang Harga',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        '${fmt.format(_priceRange.start)} – ${fmt.format(_priceRange.end)}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Semantics(
-                    label:
-                        'Slider rentang harga dari ${fmt.format(_priceRange.start)} hingga ${fmt.format(_priceRange.end)}',
-                    child: RangeSlider(
-                      values: _priceRange,
-                      min: 0,
-                      max: _maxSliderPrice,
-                      divisions: 50,
-                      labels: RangeLabels(
-                        fmt.format(_priceRange.start),
-                        _priceRange.end >= _maxSliderPrice
-                            ? 'Maks'
-                            : fmt.format(_priceRange.end),
-                      ),
-                      onChanged: (values) {
-                        setState(() => _priceRange = values);
-                      },
-                    ),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        fmt.format(0),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      Text(
-                        fmt.format(_maxSliderPrice),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // ── Kota ─────────────────────────────────────────────
-                  Text(
-                    'Kota',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Semantics(
-                    label: 'Pilih kota',
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _selectedCity,
-                      hint: const Text('Semua kota'),
-                      decoration: InputDecoration(
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 14),
-                        prefixIcon:
-                            const Icon(Icons.location_city_outlined),
-                      ),
-                      items: [
-                        const DropdownMenuItem<String>(
-                          child: Text('Semua kota'),
-                        ),
-                        ..._cities.map(
-                          (city) => DropdownMenuItem<String>(
-                            value: city,
-                            child: Text(city),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        setState(() => _selectedCity = value);
-                      },
-                    ),
-                  ),
-
-                  const SizedBox(height: 32),
-                ],
-              ),
+            Text('Kategori', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _categories.map((cat) {
+                final selected = _selectedCategory == cat;
+                return ChoiceChip(
+                  label: Text(CategoryBadge.labelFor(cat)),
+                  selected: selected,
+                  onSelected: (val) {
+                    setState(() => _selectedCategory = val ? cat : null);
+                  },
+                );
+              }).toList(),
             ),
+            const SizedBox(height: 16),
 
-            // ── Tombol terapkan ──────────────────────────────────────────
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                12,
-                20,
-                12 + MediaQuery.of(context).viewInsets.bottom,
+            Text('Kota', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String?>(
+              key: ValueKey(_selectedCity),
+              initialValue: _selectedCity,
+              decoration: const InputDecoration(
+                hintText: 'Semua Kota',
+                prefixIcon: Icon(Icons.location_city_rounded),
               ),
-              child: SizedBox(
-                width: double.infinity,
-                child: Semantics(
-                  label: 'Terapkan filter pencarian',
-                  button: true,
-                  child: FilledButton(
-                    onPressed: _applyFilter,
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text(
-                      'Terapkan Filter',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
+              items: [
+                const DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('Semua Kota'),
+                ),
+                ..._cities.map(
+                  (city) => DropdownMenuItem<String?>(
+                    value: city,
+                    child: Text(city),
+                  ),
+                ),
+              ],
+              onChanged: (val) => setState(() => _selectedCity = val),
+            ),
+            const SizedBox(height: 16),
+
+            Text('Rentang Tanggal', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _pickDateRange,
+                    icon: const Icon(Icons.date_range_rounded, size: 18),
+                    label: Text(
+                      _dateFrom != null && _dateTo != null
+                          ? '${AppFormatters.formatShortDate(_dateFrom!)} - ${AppFormatters.formatShortDate(_dateTo!)}'
+                          : 'Pilih Rentang Tanggal',
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
+                if (_dateFrom != null || _dateTo != null) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Hapus tanggal',
+                    onPressed: () => setState(() {
+                      _dateFrom = null;
+                      _dateTo = null;
+                    }),
+                    icon: const Icon(Icons.clear_rounded),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 16),
+
+            Text('Rentang Harga', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Gratis'),
+                  selected: _maxPrice == 0,
+                  onSelected: (v) => setState(() {
+                    _minPrice = v ? 0 : null;
+                    _maxPrice = v ? 0 : null;
+                  }),
+                ),
+                ChoiceChip(
+                  label: const Text('< Rp 200rb'),
+                  selected: _minPrice == 0 && _maxPrice == 200000,
+                  onSelected: (v) => setState(() {
+                    _minPrice = v ? 0 : null;
+                    _maxPrice = v ? 200000 : null;
+                  }),
+                ),
+                ChoiceChip(
+                  label: const Text('Rp 200rb - Rp 500rb'),
+                  selected: _minPrice == 200000 && _maxPrice == 500000,
+                  onSelected: (v) => setState(() {
+                    _minPrice = v ? 200000 : null;
+                    _maxPrice = v ? 500000 : null;
+                  }),
+                ),
+                ChoiceChip(
+                  label: const Text('> Rp 500rb'),
+                  selected: _minPrice == 500000 && _maxPrice == null,
+                  onSelected: (v) => setState(() {
+                    _minPrice = v ? 500000 : null;
+                    _maxPrice = null;
+                  }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).pop(
+                    widget.initialFilter.copyWith(
+                      category: _selectedCategory,
+                      clearCategory: _selectedCategory == null,
+                      city: _selectedCity,
+                      clearCity: _selectedCity == null,
+                      startDateFrom: _dateFrom,
+                      startDateTo: _dateTo,
+                      clearDateRange: _dateFrom == null && _dateTo == null,
+                      minPrice: _minPrice,
+                      maxPrice: _maxPrice,
+                      clearPriceRange: _minPrice == null && _maxPrice == null,
+                    ),
+                  );
+                },
+                child: const Text('Terapkan Filter'),
               ),
             ),
           ],
-        );
-      },
+        ),
+      ),
     );
   }
-
-  String _buildDateRangeLabel() {
-    if (_startDateFrom == null && _startDateTo == null) {
-      return 'Pilih rentang tanggal';
-    }
-    final fmt = DateFormat('dd MMM yyyy', 'id_ID');
-    final from =
-        _startDateFrom != null ? fmt.format(_startDateFrom!) : '...';
-    final to = _startDateTo != null ? fmt.format(_startDateTo!) : '...';
-    return '$from – $to';
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Data class untuk opsi kategori
-// ---------------------------------------------------------------------------
-
-class _CategoryOption {
-  const _CategoryOption({required this.label, required this.value});
-
-  final String label;
-  final String value;
 }

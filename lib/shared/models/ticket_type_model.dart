@@ -1,27 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Model data untuk jenis tiket dalam suatu acara.
-/// Sub-koleksi Firestore: `events/{eventId}/ticketTypes/{ticketTypeId}`
 class TicketTypeModel {
   final String id;
   final String eventId;
-
-  /// Nama jenis tiket, mis. Reguler | VIP | VVIP
   final String name;
-
-  /// Harga tiket (>= 0)
   final double price;
-
-  /// Total kuota tiket (>= 1)
   final int quota;
-
-  /// Jumlah tiket yang sudah terjual
   final int sold;
-
-  /// Jumlah tiket yang dikunci sementara (menunggu pembayaran)
   final int reserved;
-
-  /// Deskripsi tambahan (opsional)
   final String? description;
 
   const TicketTypeModel({
@@ -36,42 +23,28 @@ class TicketTypeModel {
   });
 
   /// Jumlah tiket yang masih tersedia: quota - sold - reserved.
-  /// Tidak pernah negatif.
   int get available => (quota - sold - reserved).clamp(0, quota);
 
-  /// Apakah tiket masih tersedia
   bool get isAvailable => available > 0;
 
-  /// Membuat [TicketTypeModel] dari dokumen Firestore.
   factory TicketTypeModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
-    return TicketTypeModel(
-      id: doc.id,
-      eventId: data['eventId'] as String,
-      name: data['name'] as String,
-      price: (data['price'] as num).toDouble(),
-      quota: data['quota'] as int,
-      sold: (data['sold'] as int?) ?? 0,
-      reserved: (data['reserved'] as int?) ?? 0,
-      description: data['description'] as String?,
-    );
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return TicketTypeModel.fromMap({...data, 'id': doc.id});
   }
 
-  /// Membuat [TicketTypeModel] dari Map (digunakan saat embedded dalam EventModel).
   factory TicketTypeModel.fromMap(Map<String, dynamic> data) {
     return TicketTypeModel(
-      id: data['id'] as String,
-      eventId: data['eventId'] as String,
-      name: data['name'] as String,
-      price: (data['price'] as num).toDouble(),
-      quota: data['quota'] as int,
-      sold: (data['sold'] as int?) ?? 0,
-      reserved: (data['reserved'] as int?) ?? 0,
+      id: (data['id'] as String?) ?? '',
+      eventId: (data['eventId'] as String?) ?? '',
+      name: (data['name'] as String?) ?? 'Tiket',
+      price: (data['price'] as num?)?.toDouble() ?? 0.0,
+      quota: (data['quota'] as num?)?.toInt() ?? 0,
+      sold: (data['sold'] as num?)?.toInt() ?? 0,
+      reserved: (data['reserved'] as num?)?.toInt() ?? 0,
       description: data['description'] as String?,
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'eventId': eventId,
@@ -84,7 +57,6 @@ class TicketTypeModel {
     };
   }
 
-  /// Mengonversi model ke Map (digunakan saat embedded dalam EventModel).
   Map<String, dynamic> toMap() {
     return {
       'id': id,
@@ -98,7 +70,6 @@ class TicketTypeModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
   TicketTypeModel copyWith({
     String? id,
     String? eventId,
@@ -128,10 +99,26 @@ class TicketTypeModel {
       identical(this, other) ||
       other is TicketTypeModel &&
           runtimeType == other.runtimeType &&
-          id == other.id;
+          id == other.id &&
+          eventId == other.eventId &&
+          name == other.name &&
+          price == other.price &&
+          quota == other.quota &&
+          sold == other.sold &&
+          reserved == other.reserved &&
+          description == other.description;
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hash(
+        id,
+        eventId,
+        name,
+        price,
+        quota,
+        sold,
+        reserved,
+        description,
+      );
 
   @override
   String toString() =>

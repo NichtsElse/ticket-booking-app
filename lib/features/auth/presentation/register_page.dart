@@ -3,17 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/exceptions/app_exception.dart';
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/validators.dart';
 import '../domain/auth_provider.dart';
 
 /// Halaman registrasi pengguna baru.
-///
-/// Menyediakan kolom nama lengkap, email, nomor telepon, kata sandi, dan
-/// konfirmasi kata sandi beserta validasi sisi klien.
-///
-/// Menggunakan [AuthNotifier] untuk operasi registrasi. Setelah berhasil,
-/// menampilkan dialog konfirmasi verifikasi email dan mengarahkan ke
-/// halaman beranda.
 class RegisterPage extends ConsumerStatefulWidget {
   const RegisterPage({super.key});
 
@@ -42,8 +37,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
     super.dispose();
   }
 
-  // ── Helpers ──────────────────────────────────────────────────────────────
-
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -53,15 +46,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
       ),
     );
   }
-
-  String _extractMessage(Object e) {
-    if (e is AppException) return e.message;
-    final raw = e.toString();
-    if (raw.startsWith('Exception: ')) return raw.substring(11);
-    return raw;
-  }
-
-  // ── Handler ───────────────────────────────────────────────────────────────
 
   Future<void> _handleRegister() async {
     if (!_formKey.currentState!.validate()) return;
@@ -76,7 +60,6 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
 
       if (!mounted) return;
 
-      // Tampilkan dialog konfirmasi verifikasi email
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -96,13 +79,19 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
         ),
       );
 
-      if (mounted) context.go('/beranda');
+      if (mounted) context.go(AppRoutes.beranda);
     } catch (e) {
-      _showError(_extractMessage(e));
+      _showError(AppException.extractMessage(e));
     }
   }
 
-  // ── Build ─────────────────────────────────────────────────────────────────
+  void _goBackToLogin() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go(AppRoutes.masuk);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -111,210 +100,213 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
     );
 
     final theme = Theme.of(context);
-    final textTheme = theme.textTheme;
+    final cs = theme.colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Buat Akun'),
-        leading: Semantics(
-          label: 'Kembali ke halaman masuk',
-          button: true,
-          child: const BackButton(),
+        title: const Text('Daftar Akun Baru'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded),
+          tooltip: 'Kembali ke halaman masuk',
+          onPressed: _goBackToLogin,
         ),
       ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 480),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // ── Header ──────────────────────────────────────────────
                   Text(
-                    'Daftar Akun Baru',
-                    style: textTheme.headlineLarge,
+                    'Buat akun untuk mulai memesan tiket acara favorit Anda.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: context.appColors.mutedText,
+                    ),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Isi data di bawah untuk membuat akun',
-                    style: textTheme.bodyMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 32),
-
-                  // ── Form ────────────────────────────────────────────────
-                  Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Nama lengkap
-                        Semantics(
-                          label: 'Kolom nama lengkap',
-                          child: TextFormField(
-                            controller: _nameController,
-                            keyboardType: TextInputType.name,
-                            textCapitalization: TextCapitalization.words,
-                            textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: 'Nama Lengkap',
-                              hintText: 'Masukkan nama lengkap Anda',
-                              prefixIcon: Icon(Icons.person_outlined),
-                            ),
-                            validator: Validators.validateFullName,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Email
-                        Semantics(
-                          label: 'Kolom email',
-                          child: TextFormField(
-                            controller: _emailController,
-                            keyboardType: TextInputType.emailAddress,
-                            textInputAction: TextInputAction.next,
-                            autocorrect: false,
-                            decoration: const InputDecoration(
-                              labelText: 'Email',
-                              hintText: 'contoh@email.com',
-                              prefixIcon: Icon(Icons.email_outlined),
-                            ),
-                            validator: Validators.validateEmail,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Nomor telepon
-                        Semantics(
-                          label: 'Kolom nomor telepon',
-                          child: TextFormField(
-                            controller: _phoneController,
-                            keyboardType: TextInputType.phone,
-                            textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: 'Nomor Telepon',
-                              hintText: '08xxxxxxxxxx',
-                              prefixIcon: Icon(Icons.phone_outlined),
-                            ),
-                            validator: Validators.validatePhone,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // Kata sandi
-                        Semantics(
-                          label: 'Kolom kata sandi',
-                          child: TextFormField(
-                            controller: _passwordController,
-                            obscureText: _obscurePassword,
-                            textInputAction: TextInputAction.next,
-                            decoration: InputDecoration(
-                              labelText: 'Kata Sandi',
-                              hintText: 'Minimal 8 karakter',
-                              prefixIcon: const Icon(Icons.lock_outlined),
-                              suffixIcon: Semantics(
-                                label: _obscurePassword
-                                    ? 'Tampilkan kata sandi'
-                                    : 'Sembunyikan kata sandi',
-                                button: true,
-                                child: IconButton(
-                                  icon: Icon(
-                                    _obscurePassword
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
+                  const SizedBox(height: 20),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: AutofillGroup(
+                        child: Form(
+                          key: _formKey,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // Index 0: Nama Lengkap
+                              Semantics(
+                                label: 'Kolom nama lengkap',
+                                child: TextFormField(
+                                  controller: _nameController,
+                                  textCapitalization: TextCapitalization.words,
+                                  textInputAction: TextInputAction.next,
+                                  autofillHints: const [AutofillHints.name],
+                                  enabled: !isLoading,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Nama Lengkap',
+                                    hintText: 'Masukkan nama lengkap Anda',
+                                    prefixIcon: Icon(Icons.person_outlined),
                                   ),
-                                  onPressed: () => setState(
-                                    () => _obscurePassword = !_obscurePassword,
-                                  ),
+                                  validator: Validators.validateFullName,
                                 ),
                               ),
-                            ),
-                            validator: Validators.validatePassword,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
+                              const SizedBox(height: 16),
 
-                        // Konfirmasi kata sandi
-                        Semantics(
-                          label: 'Kolom konfirmasi kata sandi',
-                          child: TextFormField(
-                            controller: _confirmPasswordController,
-                            obscureText: _obscureConfirmPassword,
-                            textInputAction: TextInputAction.done,
-                            onFieldSubmitted: (_) => _handleRegister(),
-                            decoration: InputDecoration(
-                              labelText: 'Konfirmasi Kata Sandi',
-                              hintText: 'Ulangi kata sandi Anda',
-                              prefixIcon:
-                                  const Icon(Icons.lock_reset_outlined),
-                              suffixIcon: Semantics(
-                                label: _obscureConfirmPassword
-                                    ? 'Tampilkan konfirmasi kata sandi'
-                                    : 'Sembunyikan konfirmasi kata sandi',
-                                button: true,
-                                child: IconButton(
-                                  icon: Icon(
-                                    _obscureConfirmPassword
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
+                              // Index 1: Email
+                              Semantics(
+                                label: 'Kolom email',
+                                child: TextFormField(
+                                  controller: _emailController,
+                                  keyboardType: TextInputType.emailAddress,
+                                  textInputAction: TextInputAction.next,
+                                  autofillHints: const [AutofillHints.email],
+                                  enabled: !isLoading,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Email',
+                                    hintText: 'contoh@email.com',
+                                    prefixIcon: Icon(Icons.email_outlined),
                                   ),
-                                  onPressed: () => setState(
-                                    () => _obscureConfirmPassword =
-                                        !_obscureConfirmPassword,
-                                  ),
+                                  validator: Validators.validateEmail,
                                 ),
                               ),
-                            ),
-                            validator: (value) =>
-                                Validators.validateConfirmPassword(
-                              value,
-                              _passwordController.text,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 24),
+                              const SizedBox(height: 16),
 
-                        // Tombol daftar
-                        Semantics(
-                          label: 'Tombol daftar akun baru',
-                          button: true,
-                          child: ElevatedButton(
-                            onPressed: isLoading ? null : _handleRegister,
-                            child: isLoading
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
+                              // Index 2: Nomor Telepon
+                              Semantics(
+                                label: 'Kolom nomor telepon',
+                                child: TextFormField(
+                                  controller: _phoneController,
+                                  keyboardType: TextInputType.phone,
+                                  textInputAction: TextInputAction.next,
+                                  autofillHints: const [
+                                    AutofillHints.telephoneNumber,
+                                  ],
+                                  enabled: !isLoading,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Nomor Telepon',
+                                    hintText: '08xxxxxxxxxx',
+                                    helperText: 'Format: 08xxxxxxxxxx (10–13 digit)',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                  ),
+                                  validator: Validators.validatePhone,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // Index 3: Kata Sandi
+                              Semantics(
+                                label: 'Kolom kata sandi',
+                                child: TextFormField(
+                                  controller: _passwordController,
+                                  obscureText: _obscurePassword,
+                                  textInputAction: TextInputAction.next,
+                                  autofillHints: const [
+                                    AutofillHints.newPassword,
+                                  ],
+                                  enabled: !isLoading,
+                                  decoration: InputDecoration(
+                                    labelText: 'Kata Sandi',
+                                    hintText: 'Minimal 8 karakter',
+                                    prefixIcon: const Icon(Icons.lock_outlined),
+                                    suffixIcon: IconButton(
+                                      icon: Icon(
+                                        _obscurePassword
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                      ),
+                                      tooltip: _obscurePassword
+                                          ? 'Tampilkan kata sandi'
+                                          : 'Sembunyikan kata sandi',
+                                      onPressed: () {
+                                        setState(() {
+                                          _obscurePassword =
+                                              !_obscurePassword;
+                                        });
+                                      },
                                     ),
-                                  )
-                                : const Text('Daftar'),
+                                  ),
+                                  validator: Validators.validatePassword,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // Index 4: Konfirmasi Kata Sandi
+                              Semantics(
+                                label: 'Kolom konfirmasi kata sandi',
+                                child: TextFormField(
+                                  controller: _confirmPasswordController,
+                                  obscureText: _obscureConfirmPassword,
+                                  textInputAction: TextInputAction.done,
+                                  enabled: !isLoading,
+                                  onFieldSubmitted: (_) => _handleRegister(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Konfirmasi Kata Sandi',
+                                    hintText: 'Ulangi kata sandi Anda',
+                                    prefixIcon:
+                                        const Icon(Icons.lock_clock_outlined),
+                                    suffixIcon: IconButton(
+                                      icon: Icon(
+                                        _obscureConfirmPassword
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                      ),
+                                      tooltip: _obscureConfirmPassword
+                                          ? 'Tampilkan konfirmasi kata sandi'
+                                          : 'Sembunyikan konfirmasi kata sandi',
+                                      onPressed: () {
+                                        setState(() {
+                                          _obscureConfirmPassword =
+                                              !_obscureConfirmPassword;
+                                        });
+                                      },
+                                    ),
+                                  ),
+                                  validator: (value) =>
+                                      Validators.validateConfirmPassword(
+                                    value,
+                                    _passwordController.text,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 24),
+
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton(
+                                  onPressed:
+                                      isLoading ? null : _handleRegister,
+                                  child: isLoading
+                                      ? SizedBox(
+                                          height: 20,
+                                          width: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        )
+                                      : const Text('Daftar'),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 24),
-
-                  // ── Tautan masuk ─────────────────────────────────────────
+                  const SizedBox(height: 18),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(
-                        'Sudah punya akun?',
-                        style: textTheme.bodyMedium,
-                      ),
-                      Semantics(
-                        label: 'Masuk ke akun yang sudah ada',
-                        button: true,
-                        child: TextButton(
-                          onPressed: () => context.pop(),
-                          child: const Text('Masuk'),
-                        ),
+                      Text('Sudah punya akun?', style: theme.textTheme.bodyMedium),
+                      TextButton(
+                        onPressed: isLoading ? null : _goBackToLogin,
+                        child: const Text('Masuk'),
                       ),
                     ],
                   ),

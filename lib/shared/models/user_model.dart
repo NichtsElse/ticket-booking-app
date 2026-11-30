@@ -1,39 +1,22 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'enums.dart';
+import 'firestore_parse_utils.dart';
 
 /// Model data untuk pengguna aplikasi.
 /// Koleksi Firestore: `users/{userId}`
 class UserModel {
-  /// Firebase Auth UID
   final String id;
-
-  /// Nama lengkap pengguna
   final String name;
-
   final String email;
-
-  /// Format: 08xxxxxxxxxx
   final String phone;
-
-  /// URL foto profil di Firebase Storage (opsional)
   final String? photoUrl;
-
-  /// Peran pengguna: pengguna | penyelenggara | admin
   final UserRole role;
-
   final DateTime createdAt;
   final DateTime updatedAt;
-
-  /// Jumlah percobaan masuk gagal (untuk rate limiting)
   final int failedLoginAttempts;
-
-  /// Waktu kunci akun; null jika tidak dikunci
   final DateTime? lockedUntil;
-
-  /// Token FCM terkini untuk notifikasi push
   final String? fcmToken;
-
-  /// Waktu terakhir pengguna aktif (masuk); digunakan untuk auto-logout 30 hari
   final DateTime? lastActiveAt;
 
   const UserModel({
@@ -51,30 +34,30 @@ class UserModel {
     this.lastActiveAt,
   });
 
-  /// Membuat [UserModel] dari dokumen Firestore.
   factory UserModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return UserModel.fromMap(data, id: doc.id);
+  }
+
+  factory UserModel.fromMap(Map<String, dynamic> data, {String? id}) {
     return UserModel(
-      id: doc.id,
-      name: data['name'] as String,
-      email: data['email'] as String,
-      phone: data['phone'] as String,
+      id: id ?? (data['id'] as String? ?? ''),
+      name: (data['name'] as String?) ?? '',
+      email: (data['email'] as String?) ?? '',
+      phone: (data['phone'] as String?) ?? '',
       photoUrl: data['photoUrl'] as String?,
-      role: UserRoleExtension.fromString(data['role'] as String? ?? 'pengguna'),
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
-      updatedAt: (data['updatedAt'] as Timestamp).toDate(),
-      failedLoginAttempts: (data['failedLoginAttempts'] as int?) ?? 0,
-      lockedUntil: data['lockedUntil'] != null
-          ? (data['lockedUntil'] as Timestamp).toDate()
-          : null,
+      role: UserRoleExtension.fromString(
+        (data['role'] as String?) ?? 'pengguna',
+      ),
+      createdAt: parseDateTime(data['createdAt']),
+      updatedAt: parseDateTime(data['updatedAt']),
+      failedLoginAttempts: (data['failedLoginAttempts'] as num?)?.toInt() ?? 0,
+      lockedUntil: parseNullableDateTime(data['lockedUntil']),
       fcmToken: data['fcmToken'] as String?,
-      lastActiveAt: data['lastActiveAt'] != null
-          ? (data['lastActiveAt'] as Timestamp).toDate()
-          : null,
+      lastActiveAt: parseNullableDateTime(data['lastActiveAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'name': name,
@@ -93,7 +76,23 @@ class UserModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'name': name,
+      'email': email,
+      'phone': phone,
+      'photoUrl': photoUrl,
+      'role': role.value,
+      'createdAt': createdAt.toIso8601String(),
+      'updatedAt': updatedAt.toIso8601String(),
+      'failedLoginAttempts': failedLoginAttempts,
+      'lockedUntil': lockedUntil?.toIso8601String(),
+      'fcmToken': fcmToken,
+      'lastActiveAt': lastActiveAt?.toIso8601String(),
+    };
+  }
+
   UserModel copyWith({
     String? id,
     String? name,
@@ -135,10 +134,34 @@ class UserModel {
       identical(this, other) ||
       other is UserModel &&
           runtimeType == other.runtimeType &&
-          id == other.id;
+          id == other.id &&
+          name == other.name &&
+          email == other.email &&
+          phone == other.phone &&
+          photoUrl == other.photoUrl &&
+          role == other.role &&
+          createdAt == other.createdAt &&
+          updatedAt == other.updatedAt &&
+          failedLoginAttempts == other.failedLoginAttempts &&
+          lockedUntil == other.lockedUntil &&
+          fcmToken == other.fcmToken &&
+          lastActiveAt == other.lastActiveAt;
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hash(
+        id,
+        name,
+        email,
+        phone,
+        photoUrl,
+        role,
+        createdAt,
+        updatedAt,
+        failedLoginAttempts,
+        lockedUntil,
+        fcmToken,
+        lastActiveAt,
+      );
 
   @override
   String toString() =>

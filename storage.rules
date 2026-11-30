@@ -82,7 +82,10 @@ service firebase.storage {
 
     match /ticket_pdfs/{userId}/{ticketCode} {
       allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
-      allow write: if isAuthenticated() && (isOwner(userId) || isAdmin());
+      allow write: if isAuthenticated()
+        && (isOwner(userId) || isAdmin())
+        && isUnder2MB()
+        && request.resource.contentType == 'application/pdf';
     }
 
     // -------------------------------------------------------------------------

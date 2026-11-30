@@ -10,25 +10,22 @@ import '../../features/booking/presentation/cart_page.dart';
 import '../../features/booking/presentation/checkout_page.dart';
 import '../../features/booking/presentation/payment_page.dart';
 import '../../features/booking/presentation/payment_success_page.dart';
+import '../../features/developer/presentation/developer_settings_page.dart';
 import '../../features/events/presentation/event_detail_page.dart';
 import '../../features/events/presentation/home_page.dart';
 import '../../features/events/presentation/search_page.dart';
 import '../../features/notifications/presentation/notifications_page.dart';
-import '../../features/developer/presentation/developer_settings_page.dart';
-import '../../features/profile/presentation/profile_page.dart';
 import '../../features/organizer/presentation/create_event_page.dart';
 import '../../features/organizer/presentation/manage_event_page.dart';
 import '../../features/organizer/presentation/organizer_dashboard_page.dart';
 import '../../features/organizer/presentation/qr_scanner_page.dart';
+import '../../features/profile/presentation/profile_page.dart';
 import '../../features/tickets/presentation/my_tickets_page.dart';
 import '../../features/tickets/presentation/ticket_detail_page.dart';
 import '../../shared/models/enums.dart';
+import '../../shared/widgets/app_shell_scaffold.dart';
 
 part 'app_router.g.dart';
-
-// ---------------------------------------------------------------------------
-// Route paths
-// ---------------------------------------------------------------------------
 
 class AppRoutes {
   static const String root = '/';
@@ -53,11 +50,6 @@ class AppRoutes {
   static const String pengaturanDeveloper = '/pengaturan-developer';
 }
 
-// ---------------------------------------------------------------------------
-// Route classification helpers
-// ---------------------------------------------------------------------------
-
-/// Rute yang dapat diakses tanpa autentikasi.
 final _publicRoutes = {
   AppRoutes.masuk,
   AppRoutes.daftar,
@@ -65,42 +57,24 @@ final _publicRoutes = {
   if (kDebugMode) AppRoutes.pengaturanDeveloper,
 };
 
-/// Mengembalikan `true` jika [location] adalah rute publik (tidak perlu login).
 bool _isPublicRoute(String location) {
   return _publicRoutes.any((route) => location.startsWith(route));
 }
 
-/// Mengembalikan `true` jika [location] adalah rute khusus penyelenggara.
 bool _isOrganizerRoute(String location) {
-  // Cek prefix untuk rute dengan parameter path
-  if (location.startsWith('/penyelenggara')) return true;
-  if (location.startsWith(AppRoutes.pemindaiQr)) return true;
-  return false;
+  return location.startsWith('/penyelenggara') ||
+      location.startsWith(AppRoutes.pemindaiQr);
 }
 
-// ---------------------------------------------------------------------------
-// Router provider
-// ---------------------------------------------------------------------------
-
-/// Provider GoRouter dengan AuthGuard terintegrasi.
-///
-/// Router ini:
-/// - Melindungi semua rute kecuali `/masuk`, `/daftar`, `/lupa-kata-sandi`
-/// - Meredirect pengguna yang belum login ke `/masuk`
-/// - Meredirect pengguna yang sudah login dari halaman auth ke `/beranda`
-/// - Meredirect pengguna non-penyelenggara dari rute penyelenggara ke `/beranda`
-/// - Otomatis di-rebuild saat status autentikasi berubah via [refreshListenable]
-@riverpod
+@Riverpod(keepAlive: true)
 GoRouter appRouter(AppRouterRef ref) {
-  // Notifier yang digunakan untuk memicu refresh router saat auth state berubah
   final authNotifier = _AuthStateNotifier();
 
-  // Listen ke authStateProvider agar router di-refresh saat auth state berubah
   ref.listen(authStateProvider, (_, __) {
     authNotifier.notifyListeners();
   });
 
-  return GoRouter(
+  final router = GoRouter(
     initialLocation: AppRoutes.beranda,
     debugLogDiagnostics: kDebugMode,
     refreshListenable: authNotifier,
@@ -108,27 +82,28 @@ GoRouter appRouter(AppRouterRef ref) {
       final authValue = ref.read(authStateProvider);
       final location = state.matchedLocation;
 
-      // Selama auth state masih loading, jangan redirect
+      if (location == AppRoutes.root) {
+        return AppRoutes.beranda;
+      }
+
+      if (!kDebugMode && location == AppRoutes.pengaturanDeveloper) {
+        return AppRoutes.beranda;
+      }
+
       if (authValue.isLoading) return null;
 
       final user = authValue.valueOrNull;
       final isLoggedIn = user != null;
       final isPublic = _isPublicRoute(location);
 
-      // 1. Pengguna belum login dan mengakses rute protected → redirect ke /masuk
       if (!isLoggedIn && !isPublic) {
         return AppRoutes.masuk;
       }
 
-      // 2. Pengguna sudah login dan mengakses rute publik (masuk/daftar/lupa-kata-sandi)
-      //    → redirect ke /beranda
-      //    Kecuali halaman developer settings (boleh diakses kapan saja di debug mode)
       if (isLoggedIn && isPublic && location != AppRoutes.pengaturanDeveloper) {
         return AppRoutes.beranda;
       }
 
-      // 3. Pengguna login tapi bukan penyelenggara dan mengakses rute penyelenggara
-      //    → redirect ke /beranda
       if (isLoggedIn && _isOrganizerRoute(location)) {
         final isPenyelenggara = user.role == UserRole.penyelenggara ||
             user.role == UserRole.admin;
@@ -137,10 +112,13 @@ GoRouter appRouter(AppRouterRef ref) {
         }
       }
 
-      // Tidak ada redirect — lanjutkan ke rute yang diminta
       return null;
     },
     routes: [
+      GoRoute(
+        path: AppRoutes.root,
+        redirect: (_, __) => AppRoutes.beranda,
+      ),
       GoRoute(
         path: AppRoutes.masuk,
         name: 'masuk',
@@ -156,23 +134,66 @@ GoRouter appRouter(AppRouterRef ref) {
         name: 'lupa-kata-sandi',
         builder: (context, state) => const ForgotPasswordPage(),
       ),
-      GoRoute(
-        path: AppRoutes.beranda,
-        name: 'beranda',
-        builder: (context, state) => const HomePage(),
+
+      // ── Shell Navigasi Utama ────────────────────────────────────────────
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) =>
+            AppShellScaffold(navigationShell: navigationShell),
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: AppRoutes.beranda,
+                name: 'beranda',
+                builder: (context, state) => const HomePage(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: AppRoutes.cari,
+                name: 'cari',
+                builder: (context, state) => const SearchPage(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: AppRoutes.tiketSaya,
+                name: 'tiket-saya',
+                builder: (context, state) => const MyTicketsPage(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: AppRoutes.profil,
+                name: 'profil',
+                builder: (context, state) => const ProfilePage(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: AppRoutes.penyelenggara,
+                name: 'penyelenggara',
+                builder: (context, state) => const OrganizerDashboardPage(),
+              ),
+            ],
+          ),
+        ],
       ),
-      GoRoute(
-        path: AppRoutes.cari,
-        name: 'cari',
-        builder: (context, state) => const SearchPage(),
-      ),
+
+      // ── Rute Detail & Aksi ──────────────────────────────────────────────
       GoRoute(
         path: AppRoutes.acara,
         name: 'acara',
-        builder: (context, state) {
-          final id = state.pathParameters['id']!;
-          return EventDetailPage(eventId: id);
-        },
+        builder: (context, state) =>
+            EventDetailPage(eventId: state.pathParameters['id']!),
       ),
       GoRoute(
         path: AppRoutes.keranjang,
@@ -182,54 +203,31 @@ GoRouter appRouter(AppRouterRef ref) {
       GoRoute(
         path: AppRoutes.checkout,
         name: 'checkout',
-        builder: (context, state) {
-          final bookingId = state.pathParameters['bookingId']!;
-          return CheckoutPage(bookingId: bookingId);
-        },
+        builder: (context, state) =>
+            CheckoutPage(bookingId: state.pathParameters['bookingId']!),
       ),
       GoRoute(
         path: AppRoutes.pembayaran,
         name: 'pembayaran',
-        builder: (context, state) {
-          final bookingId = state.pathParameters['bookingId']!;
-          return PaymentPage(bookingId: bookingId);
-        },
+        builder: (context, state) =>
+            PaymentPage(bookingId: state.pathParameters['bookingId']!),
       ),
       GoRoute(
         path: AppRoutes.pembayaranBerhasil,
         name: 'pembayaran-berhasil',
-        builder: (context, state) {
-          final bookingId = state.pathParameters['bookingId']!;
-          return PaymentSuccessPage(bookingId: bookingId);
-        },
-      ),
-      GoRoute(
-        path: AppRoutes.tiketSaya,
-        name: 'tiket-saya',
-        builder: (context, state) => const MyTicketsPage(),
+        builder: (context, state) =>
+            PaymentSuccessPage(bookingId: state.pathParameters['bookingId']!),
       ),
       GoRoute(
         path: AppRoutes.tiket,
         name: 'tiket',
-        builder: (context, state) {
-          final ticketId = state.pathParameters['ticketId']!;
-          return TicketDetailPage(bookingId: ticketId);
-        },
-      ),
-      GoRoute(
-        path: AppRoutes.profil,
-        name: 'profil',
-        builder: (context, state) => const ProfilePage(),
+        builder: (context, state) =>
+            TicketDetailPage(bookingId: state.pathParameters['ticketId']!),
       ),
       GoRoute(
         path: AppRoutes.notifikasi,
         name: 'notifikasi',
         builder: (context, state) => const NotificationsPage(),
-      ),
-      GoRoute(
-        path: AppRoutes.penyelenggara,
-        name: 'penyelenggara',
-        builder: (context, state) => const OrganizerDashboardPage(),
       ),
       GoRoute(
         path: AppRoutes.buatAcara,
@@ -239,35 +237,32 @@ GoRouter appRouter(AppRouterRef ref) {
       GoRoute(
         path: AppRoutes.kelolaAcara,
         name: 'kelola-acara',
-        builder: (context, state) {
-          final id = state.pathParameters['id']!;
-          return ManageEventPage(eventId: id);
-        },
+        builder: (context, state) =>
+            ManageEventPage(eventId: state.pathParameters['id']!),
       ),
       GoRoute(
         path: AppRoutes.pemindaiQr,
         name: 'pemindai-qr',
         builder: (context, state) => const QRScannerPage(),
       ),
-      GoRoute(
-        path: AppRoutes.pengaturanDeveloper,
-        name: 'pengaturan-developer',
-        builder: (context, state) => const DeveloperSettingsPage(),
-      ),
+      if (kDebugMode)
+        GoRoute(
+          path: AppRoutes.pengaturanDeveloper,
+          name: 'pengaturan-developer',
+          builder: (context, state) => const DeveloperSettingsPage(),
+        ),
     ],
   );
+
+  ref.onDispose(() {
+    authNotifier.dispose();
+    router.dispose();
+  });
+
+  return router;
 }
 
-// ---------------------------------------------------------------------------
-// Auth state notifier — digunakan sebagai refreshListenable untuk GoRouter
-// ---------------------------------------------------------------------------
-
-/// [ChangeNotifier] ringan yang memicu refresh GoRouter saat auth state berubah.
-///
-/// GoRouter memerlukan [Listenable] untuk `refreshListenable`. Kelas ini
-/// menjembatani Riverpod [authStateProvider] dengan mekanisme listener GoRouter.
 class _AuthStateNotifier extends ChangeNotifier {
   @override
   void notifyListeners() => super.notifyListeners();
 }
-

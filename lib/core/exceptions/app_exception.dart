@@ -19,6 +19,24 @@ abstract class AppException implements Exception {
 
   @override
   String toString() => 'AppException(code: $code, message: $message)';
+
+  /// Mengekstrak pesan ramah pengguna dari objek error/exception apa pun.
+  static String extractMessage(Object error) {
+    if (error is AppException) return error.message;
+    final raw = error.toString().trim();
+    if (raw.startsWith('Exception: ')) {
+      return raw.substring(11).trim();
+    }
+    final appExMatch =
+        RegExp(r'^AppException\(code: [^,]*, message: (.*)\)$').firstMatch(raw);
+    if (appExMatch != null && appExMatch.group(1) != null) {
+      return appExMatch.group(1)!.trim();
+    }
+    if (raw.isEmpty) {
+      return 'Terjadi kesalahan. Silakan coba lagi.';
+    }
+    return raw;
+  }
 }
 
 // ---------------------------------------------------------------------------

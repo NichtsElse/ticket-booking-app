@@ -1,378 +1,357 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shimmer/shimmer.dart';
 
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
 import '../models/enums.dart';
 import '../models/seat_map_model.dart';
 import '../models/ticket_type_model.dart';
-import '../providers/seat_map_provider.dart';
+import 'app_state_views.dart';
 
-/// Widget peta kursi interaktif.
-///
-/// Menampilkan grid kursi dari data Firestore dengan kode warna:
-/// - Tersedia (hijau): kursi dapat dipilih
-/// - Dipilih (biru): kursi yang sedang dipilih pengguna
-/// - Terisi (abu-abu): kursi yang sudah terisi, tidak dapat dipilih
-///
-/// Memanggil [onSeatsSelected] setiap kali pilihan kursi berubah.
-///
-/// Requirements: 4.8, 4.9
-class SeatMapWidget extends ConsumerStatefulWidget {
+/// Peta kursi interaktif dengan dukungan zoom/pan ([InteractiveViewer]),
+/// pewarnaan per tingkat harga tiket, batas maksimal pemilihan kursi,
+/// ikon non-warna untuk kursi terisi, dan kontras penuh Light & Dark Mode.
+class SeatMapWidget extends StatefulWidget {
+  final SeatMapModel seatMap;
+  final List<TicketTypeModel> ticketTypes;
+  final List<String> selectedSeatNumbers;
+  final ValueChanged<List<String>> onSelectionChanged;
+  final int maxSelection;
+
   const SeatMapWidget({
     super.key,
-    required this.eventId,
+    required this.seatMap,
     required this.ticketTypes,
-    required this.onSeatsSelected,
+    required this.selectedSeatNumbers,
+    required this.onSelectionChanged,
+    this.maxSelection = 5,
   });
 
-  /// ID acara — digunakan untuk memuat peta kursi dari Firestore.
-  final String eventId;
-
-  /// Daftar jenis tiket acara — digunakan untuk menghitung harga kursi.
-  final List<TicketTypeModel> ticketTypes;
-
-  /// Callback yang dipanggil saat pilihan kursi berubah.
-  /// Menerima daftar [SeatModel] yang sedang dipilih.
-  final void Function(List<SeatModel> selectedSeats) onSeatsSelected;
-
   @override
-  ConsumerState<SeatMapWidget> createState() => _SeatMapWidgetState();
+  State<SeatMapWidget> createState() => _SeatMapWidgetState();
 }
 
-class _SeatMapWidgetState extends ConsumerState<SeatMapWidget> {
-  /// Set nomor kursi yang sedang dipilih oleh pengguna.
-  final Set<String> _selectedSeatNumbers = {};
-
-  /// Ukuran setiap sel kursi dalam piksel.
-  static const double _cellSize = 40.0;
-
-  /// Jarak antar kursi.
+class _SeatMapWidgetState extends State<SeatMapWidget> {
+  static const double _cellSize = 44.0;
   static const double _cellSpacing = 6.0;
 
-  /// Menangani ketukan pada kursi.
-  void _onSeatTap(SeatModel seat, SeatMapModel seatMap) {
-    // Kursi terisi tidak dapat dipilih
+  static const List<Color> _tierColorsLight = [
+    Color(0xFF7C3AED), // VVIP / Tertinggi
+    Color(0xFF2563EB), // VIP
+    Color(0xFF047857), // Reguler
+  ];
+
+  static const List<Color> _tierColorsDark = [
+    Color(0xFFA78BFA),
+    Color(0xFF60A5FA),
+    Color(0xFF34D399),
+  ];
+
+  Map<String, Color> _buildTierColorMap(Brightness brightness) {
+    final sorted = List<TicketTypeModel>.from(widget.ticketTypes)
+      ..sort((a, b) => b.price.compareTo(a.price));
+    final palette =
+        brightness == Brightness.dark ? _tierColorsDark : _tierColorsLight;
+
+    final map = <String, Color>{};
+    for (var i = 0; i < sorted.length; i++) {
+      map[sorted[i].id] = palette[i.clamp(0, palette.length - 1)];
+    }
+    return map;
+  }
+
+  void _onSeatTap(SeatModel seat) {
     if (seat.status == SeatStatus.terisi) return;
 
-    setState(() {
-      if (_selectedSeatNumbers.contains(seat.seatNumber)) {
-        _selectedSeatNumbers.remove(seat.seatNumber);
-      } else {
-        _selectedSeatNumbers.add(seat.seatNumber);
+    final updated = List<String>.from(widget.selectedSeatNumbers);
+    if (updated.contains(seat.seatNumber)) {
+      updated.remove(seat.seatNumber);
+    } else {
+      if (updated.length >= widget.maxSelection) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Maksimal ${widget.maxSelection} kursi per pemesanan.',
+            ),
+          ),
+        );
+        return;
       }
-    });
-
-    // Bangun daftar SeatModel yang dipilih dan panggil callback
-    final selectedSeats = seatMap.seats
-        .where((s) => _selectedSeatNumbers.contains(s.seatNumber))
-        .toList();
-
-    widget.onSeatsSelected(selectedSeats);
-  }
-
-  /// Menentukan status efektif kursi (mempertimbangkan pilihan lokal).
-  SeatStatus _effectiveStatus(SeatModel seat) {
-    if (seat.status == SeatStatus.terisi) return SeatStatus.terisi;
-    if (_selectedSeatNumbers.contains(seat.seatNumber)) {
-      return SeatStatus.dipilih;
+      updated.add(seat.seatNumber);
     }
-    return SeatStatus.tersedia;
-  }
-
-  /// Warna latar belakang kursi berdasarkan status.
-  Color _seatColor(SeatStatus status) {
-    switch (status) {
-      case SeatStatus.tersedia:
-        return const Color(0xFF057A55); // Hijau
-      case SeatStatus.dipilih:
-        return const Color(0xFF1A56DB); // Biru
-      case SeatStatus.terisi:
-        return const Color(0xFF9CA3AF); // Abu-abu
-    }
-  }
-
-  /// Warna teks kursi berdasarkan status.
-  Color _seatTextColor(SeatStatus status) {
-    switch (status) {
-      case SeatStatus.tersedia:
-      case SeatStatus.dipilih:
-        return Colors.white;
-      case SeatStatus.terisi:
-        return const Color(0xFF6B7280);
-    }
+    widget.onSelectionChanged(updated);
   }
 
   @override
   Widget build(BuildContext context) {
-    final seatMapAsync = ref.watch(seatMapProvider(widget.eventId));
-
-    return seatMapAsync.when(
-      loading: () => const _SeatMapSkeleton(),
-      error: (error, _) => _SeatMapError(
-        onRetry: () => ref.invalidate(seatMapProvider(widget.eventId)),
-      ),
-      data: (seatMap) => _buildSeatMap(context, seatMap),
-    );
-  }
-
-  Widget _buildSeatMap(BuildContext context, SeatMapModel seatMap) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+    final tierColorMap = _buildTierColorMap(theme.brightness);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // ── Label panggung / layar ──────────────────────────────────────────
-        Center(
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 16),
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 8),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(
-              'PANGGUNG / LAYAR',
-              style: TextStyle(
-                fontFamily: 'Poppins',
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: theme.colorScheme.primary,
-                letterSpacing: 1.2,
+    // Kelompokkan kursi berdasarkan huruf baris
+    final seatsByRow = <String, List<SeatModel>>{};
+    for (final seat in widget.seatMap.seats) {
+      final match = RegExp(r'^([A-Za-z]+)').firstMatch(seat.seatNumber);
+      final rowLabel = match?.group(1) ?? '#';
+      seatsByRow.putIfAbsent(rowLabel, () => []).add(seat);
+    }
+    for (final rowSeats in seatsByRow.values) {
+      rowSeats.sort((a, b) {
+        final na = int.tryParse(a.seatNumber.replaceAll(RegExp(r'\D'), '')) ?? 0;
+        final nb = int.tryParse(b.seatNumber.replaceAll(RegExp(r'\D'), '')) ?? 0;
+        return na.compareTo(nb);
+      });
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ── Indikator Panggung ────────────────────────────────────────
+            Container(
+              height: 40,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: c.heroGradient),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                  bottom: Radius.circular(8),
+                ),
+              ),
+              alignment: Alignment.center,
+              child: const Text(
+                'PANGGUNG / LAYAR UTAMA',
+                style: TextStyle(
+                  fontFamily: 'Poppins',
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.5,
+                ),
               ),
             ),
-          ),
-        ),
+            const SizedBox(height: 6),
+            Text(
+              'Cubit atau geser peta untuk memperbesar • Maks. ${widget.maxSelection} kursi',
+              style: theme.textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
 
-        // ── Grid kursi (scrollable horizontal + vertical) ──────────────────
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.vertical,
-            child: _buildGrid(context, seatMap),
-          ),
-        ),
+            // ── Grid Kursi dengan InteractiveViewer ───────────────────────
+            Container(
+              height: 290,
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: c.subtleBorder),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InteractiveViewer(
+                constrained: false,
+                boundaryMargin: const EdgeInsets.all(24),
+                minScale: 0.7,
+                maxScale: 2.2,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: seatsByRow.entries.map((entry) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: _cellSpacing),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 24,
+                              child: Text(
+                                entry.key,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: c.mutedText,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            ...entry.value.map((seat) {
+                              final isSelected = widget.selectedSeatNumbers
+                                  .contains(seat.seatNumber);
+                              final isOccupied =
+                                  seat.status == SeatStatus.terisi;
+                              final tierColor =
+                                  tierColorMap[seat.ticketTypeId] ?? cs.primary;
 
-        const SizedBox(height: 20),
+                              return Padding(
+                                padding: const EdgeInsets.only(
+                                  right: _cellSpacing,
+                                ),
+                                child: _SeatCell(
+                                  seat: seat,
+                                  size: _cellSize,
+                                  tierColor: tierColor,
+                                  isSelected: isSelected,
+                                  isOccupied: isOccupied,
+                                  onTap: () => _onSeatTap(seat),
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
 
-        // ── Legenda ────────────────────────────────────────────────────────
-        _SeatLegend(selectedCount: _selectedSeatNumbers.length),
-      ],
-    );
-  }
+            // ── Legenda Status & Tier Harga ───────────────────────────────
+            Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                _LegendItem(
+                  color: cs.primary,
+                  isFilled: true,
+                  label: 'Dipilih (${widget.selectedSeatNumbers.length})',
+                ),
+                _LegendItem(
+                  color: cs.surfaceContainerHighest,
+                  isFilled: true,
+                  icon: Icons.close_rounded,
+                  label: 'Terisi',
+                ),
+                ...widget.ticketTypes.map((tt) {
+                  final color = tierColorMap[tt.id] ?? cs.primary;
+                  return _LegendItem(
+                    color: color,
+                    isFilled: false,
+                    label:
+                        '${tt.name} (${AppFormatters.formatCurrencyOrFree(tt.price)})',
+                  );
+                }),
+              ],
+            ),
 
-  Widget _buildGrid(BuildContext context, SeatMapModel seatMap) {
-    // Buat map dari seatNumber → SeatModel untuk akses O(1)
-    final seatByNumber = {
-      for (final s in seatMap.seats) s.seatNumber: s,
-    };
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: List.generate(seatMap.rows, (rowIndex) {
-        // Label baris: A, B, C, ...
-        final rowLabel = String.fromCharCode(65 + rowIndex);
-
-        return Padding(
-          padding: const EdgeInsets.only(bottom: _cellSpacing),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Label baris di kiri
-              SizedBox(
-                width: 24,
+            if (widget.selectedSeatNumbers.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
                 child: Text(
-                  rowLabel,
-                  style: const TextStyle(
-                    fontFamily: 'Poppins',
-                    fontSize: 12,
+                  'Kursi dipilih: ${widget.selectedSeatNumbers.join(', ')}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: cs.onPrimaryContainer,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF6B7280),
                   ),
                   textAlign: TextAlign.center,
                 ),
               ),
-              const SizedBox(width: 4),
-
-              // Kursi dalam baris ini
-              ...List.generate(seatMap.columns, (colIndex) {
-                final seatNumber = '$rowLabel${colIndex + 1}';
-                final seat = seatByNumber[seatNumber];
-
-                if (seat == null) {
-                  // Slot kosong (kursi tidak terdefinisi)
-                  return SizedBox(
-                    width: _cellSize + _cellSpacing,
-                    height: _cellSize,
-                  );
-                }
-
-                final effectiveStatus = _effectiveStatus(seat);
-                final isOccupied = effectiveStatus == SeatStatus.terisi;
-
-                return Padding(
-                  padding: const EdgeInsets.only(right: _cellSpacing),
-                  child: Semantics(
-                    label: _semanticLabel(seatNumber, effectiveStatus),
-                    button: !isOccupied,
-                    enabled: !isOccupied,
-                    child: _SeatCell(
-                      seatNumber: seatNumber,
-                      status: effectiveStatus,
-                      color: _seatColor(effectiveStatus),
-                      textColor: _seatTextColor(effectiveStatus),
-                      cellSize: _cellSize,
-                      onTap: isOccupied
-                          ? null
-                          : () => _onSeatTap(seat, seatMap),
-                    ),
-                  ),
-                );
-              }),
             ],
-          ),
-        );
-      }),
-    );
-  }
-
-  String _semanticLabel(String seatNumber, SeatStatus status) {
-    final statusLabel = switch (status) {
-      SeatStatus.tersedia => 'tersedia',
-      SeatStatus.dipilih => 'dipilih',
-      SeatStatus.terisi => 'terisi, tidak dapat dipilih',
-    };
-    return 'Kursi $seatNumber, $statusLabel';
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Seat cell widget
-// ---------------------------------------------------------------------------
-
-class _SeatCell extends StatelessWidget {
-  const _SeatCell({
-    required this.seatNumber,
-    required this.status,
-    required this.color,
-    required this.textColor,
-    required this.cellSize,
-    required this.onTap,
-  });
-
-  final String seatNumber;
-  final SeatStatus status;
-  final Color color;
-  final Color textColor;
-  final double cellSize;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    // Tampilkan hanya nomor kolom (angka) agar tidak terlalu padat
-    final label = seatNumber.replaceAll(RegExp(r'[A-Z]'), '');
-
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        width: cellSize,
-        height: cellSize,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(6),
-          border: status == SeatStatus.dipilih
-              ? Border.all(color: Colors.white, width: 2)
-              : null,
-          boxShadow: status == SeatStatus.dipilih
-              ? [
-                  BoxShadow(
-                    color: const Color(0xFF1A56DB).withValues(alpha: 0.4),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontFamily: 'Poppins',
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: textColor,
-            ),
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Seat legend
-// ---------------------------------------------------------------------------
+class _SeatCell extends StatelessWidget {
+  final SeatModel seat;
+  final double size;
+  final Color tierColor;
+  final bool isSelected;
+  final bool isOccupied;
+  final VoidCallback onTap;
 
-class _SeatLegend extends StatelessWidget {
-  const _SeatLegend({required this.selectedCount});
-
-  final int selectedCount;
+  const _SeatCell({
+    required this.seat,
+    required this.size,
+    required this.tierColor,
+    required this.isSelected,
+    required this.isOccupied,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final bgColor = isOccupied
+        ? cs.surfaceContainerHighest
+        : isSelected
+            ? tierColor
+            : tierColor.withValues(alpha: 0.14);
+    final borderColor =
+        isOccupied ? cs.outlineVariant : tierColor;
+    final fgColor = isOccupied
+        ? cs.onSurfaceVariant
+        : isSelected
+            ? Colors.white
+            : tierColor;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Keterangan',
-          style: theme.textTheme.labelLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+    return Semantics(
+      label:
+          'Kursi ${seat.seatNumber}, ${isOccupied ? 'sudah terisi' : (isSelected ? 'dipilih' : 'tersedia')}',
+      button: !isOccupied,
+      selected: isSelected,
+      enabled: !isOccupied,
+      child: Material(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          onTap: isOccupied ? null : onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: borderColor,
+                width: isSelected ? 2 : 1.2,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: isOccupied
+                ? Icon(Icons.close_rounded, size: 16, color: fgColor)
+                : Text(
+                    seat.seatNumber,
+                    style: TextStyle(
+                      fontFamily: 'Poppins',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: fgColor,
+                    ),
+                  ),
           ),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 16,
-          runSpacing: 8,
-          children: const [
-            _LegendItem(
-              color: Color(0xFF057A55),
-              label: 'Tersedia',
-            ),
-            _LegendItem(
-              color: Color(0xFF1A56DB),
-              label: 'Dipilih',
-            ),
-            _LegendItem(
-              color: Color(0xFF9CA3AF),
-              label: 'Terisi',
-            ),
-          ],
-        ),
-        if (selectedCount > 0) ...[
-          const SizedBox(height: 8),
-          Text(
-            '$selectedCount kursi dipilih',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.primary,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ],
+      ),
     );
   }
 }
 
 class _LegendItem extends StatelessWidget {
-  const _LegendItem({required this.color, required this.label});
-
   final Color color;
+  final bool isFilled;
+  final IconData? icon;
   final String label;
+
+  const _LegendItem({
+    required this.color,
+    required this.isFilled,
+    required this.label,
+    this.icon,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -380,129 +359,46 @@ class _LegendItem extends StatelessWidget {
           width: 16,
           height: 16,
           decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(3),
+            color: isFilled ? color : color.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: color, width: 1.5),
           ),
+          child: icon != null
+              ? Icon(icon, size: 11, color: theme.colorScheme.onSurfaceVariant)
+              : null,
         ),
         const SizedBox(width: 6),
         Text(
           label,
-          style: const TextStyle(
-            fontFamily: 'Poppins',
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: Color(0xFF374151),
-          ),
+          style: theme.textTheme.bodySmall,
         ),
       ],
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Skeleton loading
-// ---------------------------------------------------------------------------
-
-class _SeatMapSkeleton extends StatelessWidget {
-  const _SeatMapSkeleton();
+/// Skeleton peta kursi adaptif Light & Dark Mode tanpa risiko overflow.
+class SeatMapSkeleton extends StatelessWidget {
+  const SeatMapSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Shimmer.fromColors(
-      baseColor: Colors.grey.shade300,
-      highlightColor: Colors.grey.shade100,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Panggung placeholder
-          Center(
-            child: Container(
-              height: 32,
-              width: 200,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          // Grid placeholder (5 baris × 8 kolom)
-          ...List.generate(5, (_) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                children: List.generate(9, (i) {
-                  return Container(
-                    margin: const EdgeInsets.only(right: 6),
-                    width: i == 0 ? 24 : 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                  );
-                }),
-              ),
-            );
-          }),
-          const SizedBox(height: 16),
-          // Legenda placeholder
-          Container(height: 14, width: 80, color: Colors.white),
-          const SizedBox(height: 8),
-          Row(
-            children: List.generate(3, (i) {
-              return Container(
-                margin: const EdgeInsets.only(right: 16),
-                height: 14,
-                width: 70,
-                color: Colors.white,
-              );
-            }),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Error state
-// ---------------------------------------------------------------------------
-
-class _SeatMapError extends StatelessWidget {
-  const _SeatMapError({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Center(
+    return Card(
+      margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24),
+        padding: const EdgeInsets.all(16),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.event_seat_outlined,
-              size: 48,
-              color: theme.colorScheme.error,
+            const AppShimmer(
+              width: double.infinity,
+              height: 40,
+              borderRadius: BorderRadius.all(Radius.circular(12)),
             ),
-            const SizedBox(height: 12),
-            Text(
-              'Gagal memuat peta kursi.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('Coba Lagi'),
-            ),
+            const SizedBox(height: 16),
+            for (var r = 0; r < 4; r++) ...[
+              const AppShimmer(width: double.infinity, height: 36),
+              if (r < 3) const SizedBox(height: 8),
+            ],
           ],
         ),
       ),

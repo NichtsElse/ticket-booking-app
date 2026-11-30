@@ -1,93 +1,142 @@
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/exceptions/app_exception.dart';
 import '../../../features/auth/domain/auth_provider.dart';
 import '../../../shared/models/booking_model.dart';
+import 'booking_provider.dart';
 
-// Re-export watchBookingProvider for convenience
-export 'checkout_provider.dart' show watchBookingProvider;
+export 'booking_provider.dart' show watchBookingProvider;
 
-// ---------------------------------------------------------------------------
-// Snap token result
-// ---------------------------------------------------------------------------
+enum PaymentMethodGroup { qris, virtualAccount, eWallet }
 
-/// Hasil dari Cloud Function `createMidtransTransaction`.
-class MidtransSnapResult {
-  final String snapToken;
-  final String redirectUrl;
+class PaymentMethodOption {
+  final String id;
+  final String label;
+  final String subtitle;
+  final PaymentMethodGroup group;
+  final String? vaPrefix;
 
-  const MidtransSnapResult({
-    required this.snapToken,
-    required this.redirectUrl,
+  const PaymentMethodOption({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+    required this.group,
+    this.vaPrefix,
+  });
+
+  String buildVirtualAccount(String bookingId) {
+    final numericHash = bookingId.codeUnits
+        .fold<int>(0, (acc, c) => (acc * 31 + c) % 100000000)
+        .toString()
+        .padLeft(8, '0');
+    return '${vaPrefix ?? '8800'}$numericHash';
+  }
+}
+
+const List<PaymentMethodOption> kFreePaymentMethods = [
+  PaymentMethodOption(
+    id: 'QRIS',
+    label: 'QRIS Instan',
+    subtitle: 'Scan dari aplikasi bank atau e-wallet mana saja',
+    group: PaymentMethodGroup.qris,
+  ),
+  PaymentMethodOption(
+    id: 'BCA Virtual Account',
+    label: 'BCA Virtual Account',
+    subtitle: 'Verifikasi otomatis tanpa biaya admin tambahan',
+    group: PaymentMethodGroup.virtualAccount,
+    vaPrefix: '390108',
+  ),
+  PaymentMethodOption(
+    id: 'Mandiri Virtual Account',
+    label: 'Mandiri Virtual Account',
+    subtitle: 'Bayar melalui Livin\' by Mandiri atau ATM',
+    group: PaymentMethodGroup.virtualAccount,
+    vaPrefix: '895080',
+  ),
+  PaymentMethodOption(
+    id: 'BNI Virtual Account',
+    label: 'BNI Virtual Account',
+    subtitle: 'Bayar melalui BNI Mobile Banking',
+    group: PaymentMethodGroup.virtualAccount,
+    vaPrefix: '880812',
+  ),
+  PaymentMethodOption(
+    id: 'BRI Virtual Account',
+    label: 'BRI Virtual Account (BRIVA)',
+    subtitle: 'Bayar melalui BRImo atau ATM BRI',
+    group: PaymentMethodGroup.virtualAccount,
+    vaPrefix: '128088',
+  ),
+  PaymentMethodOption(
+    id: 'GoPay',
+    label: 'GoPay',
+    subtitle: 'Pembayaran instan via aplikasi Gojek',
+    group: PaymentMethodGroup.eWallet,
+  ),
+  PaymentMethodOption(
+    id: 'OVO',
+    label: 'OVO',
+    subtitle: 'Konfirmasi cepat dengan OVO Cash',
+    group: PaymentMethodGroup.eWallet,
+  ),
+  PaymentMethodOption(
+    id: 'DANA',
+    label: 'DANA',
+    subtitle: 'Dompet digital DANA',
+    group: PaymentMethodGroup.eWallet,
+  ),
+  PaymentMethodOption(
+    id: 'ShopeePay',
+    label: 'ShopeePay',
+    subtitle: 'Bayar langsung via ShopeePay',
+    group: PaymentMethodGroup.eWallet,
+  ),
+];
+
+class PaymentActionState {
+  final bool isProcessing;
+  final String? errorMessage;
+
+  const PaymentActionState({
+    this.isProcessing = false,
+    this.errorMessage,
   });
 }
 
-// ---------------------------------------------------------------------------
-// Payment state
-// ---------------------------------------------------------------------------
+class PaymentActionNotifier extends StateNotifier<PaymentActionState> {
+  final Ref _ref;
 
-/// Status pembayaran yang terdeteksi dari URL WebView Midtrans.
-enum PaymentStatus {
-  /// Menunggu pengguna menyelesaikan pembayaran
-  menunggu,
+  PaymentActionNotifier(this._ref) : super(const PaymentActionState());
 
-  /// Pembayaran berhasil (settlement)
-  berhasil,
-
-  /// Pembayaran tertunda (pending — menunggu konfirmasi bank)
-  tertunda,
-
-  /// Pembayaran gagal, dibatalkan, atau kadaluarsa
-  gagal,
+  Future<BookingModel?> confirmPayment(
+    String bookingId, {
+    required String paymentMethod,
+  }) async {
+    state = const PaymentActionState(isProcessing: true);
+    try {
+      final repo = _ref.read(bookingRepositoryProvider);
+      final updated = await repo.confirmPayment(
+        bookingId,
+        paymentMethod: paymentMethod,
+      );
+      final user = _ref.read(authStateProvider).valueOrNull;
+      if (user != null) {
+        _ref.invalidate(userBookingsProvider(user.id));
+      }
+      state = const PaymentActionState(isProcessing: false);
+      return updated;
+    } catch (e) {
+      state = PaymentActionState(
+        isProcessing: false,
+        errorMessage: AppException.extractMessage(e),
+      );
+      return null;
+    }
+  }
 }
 
-// ---------------------------------------------------------------------------
-// createMidtransSnapToken provider
-// ---------------------------------------------------------------------------
-
-/// FutureProvider.family yang memanggil Cloud Function `createMidtransTransaction`
-/// dan mengembalikan [MidtransSnapResult] berisi `snap_token` dan `redirect_url`.
-///
-/// Parameter: [BookingModel] — data booking yang akan dibayar.
-///
-/// Requirements: 6.1, 6.2, 6.7
-final createMidtransSnapTokenProvider =
-    FutureProvider.autoDispose.family<MidtransSnapResult, BookingModel>(
-  (ref, booking) async {
-    // Pastikan pengguna sudah login
-    final authState = ref.watch(authStateProvider);
-    final user = authState.valueOrNull;
-    if (user == null) {
-      throw Exception('Anda harus masuk untuk melanjutkan pembayaran.');
-    }
-
-    // Panggil Cloud Function
-    final callable = FirebaseFunctions.instance
-        .httpsCallable('createMidtransTransaction');
-
-    final result = await callable.call<Map<String, dynamic>>({
-      'bookingId': booking.id,
-      'amount': booking.totalAmount,
-      'customerName': booking.ordererName,
-      'customerEmail': booking.ordererEmail,
-      'customerPhone': booking.ordererPhone,
-    });
-
-    final data = result.data;
-    final snapToken = data['snap_token'] as String?;
-    final redirectUrl = data['redirect_url'] as String?;
-
-    if (snapToken == null || snapToken.isEmpty) {
-      throw Exception('Gagal mendapatkan token pembayaran dari server.');
-    }
-
-    return MidtransSnapResult(
-      snapToken: snapToken,
-      redirectUrl: redirectUrl ?? '',
-    );
-  },
+final paymentActionProvider = StateNotifierProvider.autoDispose<
+    PaymentActionNotifier, PaymentActionState>(
+  (ref) => PaymentActionNotifier(ref),
 );
-
-// ---------------------------------------------------------------------------
-// watchBookingProvider is re-exported at the top of this file
-// ---------------------------------------------------------------------------

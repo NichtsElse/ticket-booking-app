@@ -1,31 +1,20 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../core/config/backend_mode_provider.dart';
 import '../../../shared/models/booking_model.dart';
+import '../../../shared/models/ticket_model.dart';
+import '../data/demo_booking_repository.dart';
 import '../data/firestore_booking_repository.dart';
 import 'booking_repository.dart';
 
 part 'booking_provider.g.dart';
 
-// ---------------------------------------------------------------------------
-// Repository provider
-// ---------------------------------------------------------------------------
-
-/// Menyediakan instance [FirestoreBookingRepository].
 @riverpod
 BookingRepository bookingRepository(BookingRepositoryRef ref) {
-  return FirestoreBookingRepository();
+  final isDemo = ref.watch(isDemoModeProvider);
+  return isDemo ? DemoBookingRepository() : FirestoreBookingRepository();
 }
 
-// ---------------------------------------------------------------------------
-// User bookings provider
-// ---------------------------------------------------------------------------
-
-/// FutureProvider untuk mengambil semua riwayat pemesanan milik pengguna.
-///
-/// Diurutkan berdasarkan `createdAt` secara descending (terbaru di atas).
-/// Digunakan oleh tab "Riwayat Pemesanan" di [ProfilePage].
-///
-/// Requirements: 2.6
 @riverpod
 Future<List<BookingModel>> userBookings(
   UserBookingsRef ref,
@@ -35,15 +24,24 @@ Future<List<BookingModel>> userBookings(
   return repository.getUserBookings(userId);
 }
 
-// ---------------------------------------------------------------------------
-// Watch booking provider (real-time stream)
-// ---------------------------------------------------------------------------
+@riverpod
+Future<List<BookingModel>> eventBookings(
+  EventBookingsRef ref,
+  String eventId,
+) async {
+  final repository = ref.watch(bookingRepositoryProvider);
+  return repository.getEventBookings(eventId);
+}
 
-/// StreamProvider untuk memantau perubahan status pemesanan secara real-time.
-///
-/// Digunakan oleh [TicketDetailPage] untuk menampilkan status terkini.
-///
-/// Requirements: 7.1, 7.2
+@riverpod
+Future<List<TicketModel>> bookingTickets(
+  BookingTicketsRef ref,
+  String bookingId,
+) async {
+  final repository = ref.watch(bookingRepositoryProvider);
+  return repository.getBookingTickets(bookingId);
+}
+
 @riverpod
 Stream<BookingModel> watchBooking(
   WatchBookingRef ref,

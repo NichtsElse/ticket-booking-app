@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../core/exceptions/app_exception.dart';
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/validators.dart';
 import '../domain/auth_provider.dart';
 
 /// Halaman lupa kata sandi.
-///
-/// Menyediakan kolom email dan tombol "Kirim Tautan Reset" untuk mengirimkan
-/// tautan reset kata sandi ke alamat email pengguna.
-///
-/// Menggunakan [AuthNotifier.sendPasswordResetEmail] untuk operasi reset.
 class ForgotPasswordPage extends ConsumerStatefulWidget {
   const ForgotPasswordPage({super.key});
 
@@ -22,7 +20,6 @@ class ForgotPasswordPage extends ConsumerStatefulWidget {
 class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
-
   bool _emailSent = false;
 
   @override
@@ -30,8 +27,6 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
     _emailController.dispose();
     super.dispose();
   }
-
-  // ── Helpers ──────────────────────────────────────────────────────────────
 
   void _showError(String message) {
     if (!mounted) return;
@@ -43,15 +38,6 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
     );
   }
 
-  String _extractMessage(Object e) {
-    if (e is AppException) return e.message;
-    final raw = e.toString();
-    if (raw.startsWith('Exception: ')) return raw.substring(11);
-    return raw;
-  }
-
-  // ── Handler ───────────────────────────────────────────────────────────────
-
   Future<void> _handleSendResetLink() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -62,20 +48,19 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
 
       if (mounted) {
         setState(() => _emailSent = true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Tautan reset kata sandi telah dikirim ke email Anda.',
-            ),
-          ),
-        );
       }
     } catch (e) {
-      _showError(_extractMessage(e));
+      _showError(AppException.extractMessage(e));
     }
   }
 
-  // ── Build ─────────────────────────────────────────────────────────────────
+  void _goBackToLogin() {
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go(AppRoutes.masuk);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -84,156 +69,148 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
     );
 
     final theme = Theme.of(context);
-    final textTheme = theme.textTheme;
+    final cs = theme.colorScheme;
+    final c = context.appColors;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Lupa Kata Sandi'),
-        leading: Semantics(
-          label: 'Kembali ke halaman masuk',
-          button: true,
-          child: const BackButton(),
+        title: const Text('Reset Kata Sandi'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded),
+          tooltip: 'Kembali ke halaman masuk',
+          onPressed: _goBackToLogin,
         ),
       ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
+              constraints: const BoxConstraints(maxWidth: 460),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // ── Ikon ────────────────────────────────────────────────
-                  Semantics(
-                    label: 'Ikon kunci',
-                    image: true,
-                    child: Icon(
-                      Icons.lock_reset_outlined,
-                      size: 72,
-                      color: theme.colorScheme.primary,
+                  Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.lock_reset_rounded,
+                        size: 40,
+                        color: cs.primary,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 24),
-
-                  // ── Header ──────────────────────────────────────────────
+                  const SizedBox(height: 18),
                   Text(
-                    'Reset Kata Sandi',
-                    style: textTheme.headlineLarge,
+                    'Lupa Kata Sandi?',
+                    style: theme.textTheme.headlineLarge,
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Masukkan alamat email yang terdaftar. Kami akan mengirimkan tautan untuk mereset kata sandi Anda.',
-                    style: textTheme.bodyMedium,
+                    'Masukkan email terdaftar Anda dan kami akan mengirimkan tautan untuk mengatur ulang kata sandi.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: c.mutedText,
+                    ),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 24),
 
                   if (_emailSent) ...[
-                    // ── Status berhasil ──────────────────────────────────
-                    Semantics(
-                      label: 'Email berhasil dikirim',
-                      child: Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFECFDF5),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: const Color(0xFF057A55),
-                          ),
-                        ),
-                        child: Row(
+                    Card(
+                      margin: EdgeInsets.zero,
+                      color: c.successContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
                           children: [
-                            const Icon(
-                              Icons.check_circle_outline,
-                              color: Color(0xFF057A55),
+                            Icon(
+                              Icons.mark_email_read_outlined,
+                              size: 40,
+                              color: c.onSuccessContainer,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                'Tautan reset kata sandi telah dikirim ke ${_emailController.text.trim()}. Silakan cek kotak masuk email Anda.',
-                                style: textTheme.bodyMedium?.copyWith(
-                                  color: const Color(0xFF057A55),
-                                ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Tautan reset kata sandi telah dikirim ke ${_emailController.text.trim()}. '
+                              'Silakan periksa kotak masuk atau folder spam Anda.',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: c.onSuccessContainer,
                               ),
+                              textAlign: TextAlign.center,
                             ),
                           ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 24),
-                    Semantics(
-                      label: 'Kirim ulang tautan reset kata sandi',
-                      button: true,
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
                       child: OutlinedButton(
-                        onPressed: () => setState(() {
-                          _emailSent = false;
-                          _emailController.clear();
-                        }),
+                        onPressed: () {
+                          setState(() => _emailSent = false);
+                        },
                         child: const Text('Kirim Ulang'),
                       ),
                     ),
                   ] else ...[
-                    // ── Form ────────────────────────────────────────────
-                    Form(
-                      key: _formKey,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Semantics(
-                            label: 'Kolom email untuk reset kata sandi',
-                            child: TextFormField(
-                              controller: _emailController,
-                              keyboardType: TextInputType.emailAddress,
-                              textInputAction: TextInputAction.done,
-                              autocorrect: false,
-                              onFieldSubmitted: (_) => _handleSendResetLink(),
-                              decoration: const InputDecoration(
-                                labelText: 'Email',
-                                hintText: 'contoh@email.com',
-                                prefixIcon: Icon(Icons.email_outlined),
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Form(
+                          key: _formKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              TextFormField(
+                                controller: _emailController,
+                                keyboardType: TextInputType.emailAddress,
+                                textInputAction: TextInputAction.done,
+                                autofillHints: const [AutofillHints.email],
+                                enabled: !isLoading,
+                                onFieldSubmitted: (_) =>
+                                    _handleSendResetLink(),
+                                decoration: const InputDecoration(
+                                  labelText: 'Email',
+                                  hintText: 'contoh@email.com',
+                                  prefixIcon: Icon(Icons.email_outlined),
+                                ),
+                                validator: Validators.validateEmail,
                               ),
-                              validator: Validators.validateEmail,
-                            ),
+                              const SizedBox(height: 20),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton(
+                                  onPressed: isLoading
+                                      ? null
+                                      : _handleSendResetLink,
+                                  child: isLoading
+                                      ? SizedBox(
+                                          height: 20,
+                                          width: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        )
+                                      : const Text('Kirim Tautan Reset'),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 24),
-
-                          // Tombol kirim
-                          Semantics(
-                            label: 'Tombol kirim tautan reset kata sandi',
-                            button: true,
-                            child: ElevatedButton(
-                              onPressed:
-                                  isLoading ? null : _handleSendResetLink,
-                              child: isLoading
-                                  ? const SizedBox(
-                                      height: 20,
-                                      width: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Text('Kirim Tautan Reset'),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ],
 
-                  const SizedBox(height: 24),
-
-                  // ── Tautan kembali ───────────────────────────────────────
-                  Semantics(
-                    label: 'Kembali ke halaman masuk',
-                    button: true,
-                    child: TextButton.icon(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.arrow_back, size: 16),
-                      label: const Text('Kembali ke Halaman Masuk'),
-                    ),
+                  const SizedBox(height: 16),
+                  TextButton(
+                    onPressed: _goBackToLogin,
+                    child: const Text('Kembali ke Halaman Masuk'),
                   ),
                 ],
               ),

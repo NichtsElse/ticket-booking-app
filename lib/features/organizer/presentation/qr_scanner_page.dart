@@ -1,395 +1,376 @@
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-import '../../../shared/models/ticket_model.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
+import '../../../shared/models/enums.dart';
 import '../../../shared/services/ticket_verification_service.dart';
+import '../../auth/domain/auth_provider.dart';
 
-/// Halaman pemindai QR Code untuk verifikasi tiket di pintu masuk.
-///
-/// Dapat diakses dari panel penyelenggara melalui rute `/pemindai-qr`.
-/// Menggunakan [MobileScanner] untuk memindai QR Code tiket dan
-/// [TicketVerificationService] untuk memverifikasi ke Firestore.
-///
-/// Requirements: 10.1, 10.2, 10.3, 10.4, 10.5, 10.6
-class QRScannerPage extends StatefulWidget {
+/// Halaman pemindai QR Code tiket untuk penyelenggara di pintu masuk,
+/// dilengkapi kontrol lampu kilat, flip kamera, dan input kode manual.
+class QRScannerPage extends ConsumerStatefulWidget {
   const QRScannerPage({super.key});
 
   @override
-  State<QRScannerPage> createState() => _QRScannerPageState();
+  ConsumerState<QRScannerPage> createState() => _QRScannerPageState();
 }
 
-class _QRScannerPageState extends State<QRScannerPage>
-    with WidgetsBindingObserver {
-  final MobileScannerController _controller = MobileScannerController(
+class _QRScannerPageState extends ConsumerState<QRScannerPage> {
+  final MobileScannerController _scannerController = MobileScannerController(
     detectionSpeed: DetectionSpeed.noDuplicates,
-    facing: CameraFacing.back,
-    torchEnabled: false,
   );
 
-  final TicketVerificationService _verificationService =
-      TicketVerificationService();
-
-  bool _isProcessing = false;
-  bool _torchOn = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
-      _controller.stop();
-    } else if (state == AppLifecycleState.resumed) {
-      _controller.start();
-    }
-  }
+  bool _isVerifying = false;
+  bool _torchEnabled = false;
+  String? _lastScannedCode;
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _controller.dispose();
+    _scannerController.dispose();
     super.dispose();
   }
 
-  // ── QR Detection ──────────────────────────────────────────────────────────
+  Future<void> _onDetect(BarcodeCapture capture) async {
+    if (_isVerifying) return;
+    final code = capture.barcodes.firstOrNull?.rawValue;
+    if (code == null || code.trim().isEmpty) return;
+    if (code == _lastScannedCode) return;
 
-  /// Dipanggil saat QR Code berhasil terdeteksi oleh kamera.
-  void _onDetect(BarcodeCapture capture) {
-    if (_isProcessing) return;
-
-    final barcodes = capture.barcodes;
-    if (barcodes.isEmpty) return;
-
-    final code = barcodes.first.rawValue;
-    if (code == null || code.isEmpty) return;
-
-    setState(() => _isProcessing = true);
-    _controller.stop();
-
-    _verifyTicket(code);
+    await _verifyCode(code);
   }
 
-  /// Memverifikasi tiket ke Firestore dan menampilkan hasil.
-  Future<void> _verifyTicket(String ticketCode) async {
-    // Tampilkan loading sementara menunggu respons Firestore
-    _showLoadingDialog();
+  Future<void> _verifyCode(String rawCode) async {
+    final user = ref.read(authStateProvider).valueOrNull;
+    if (user == null) return;
 
-    final scannerId = FirebaseAuth.instance.currentUser?.uid ?? '';
-    final result = await _verificationService.verifyTicket(
-      ticketCode: ticketCode,
-      scannerId: scannerId,
+    setState(() {
+      _isVerifying = true;
+      _lastScannedCode = rawCode;
+    });
+
+    await HapticFeedback.mediumImpact();
+
+    final service = ref.read(ticketVerificationServiceProvider);
+    final result = await service.verifyTicket(
+      ticketCode: rawCode,
+      scannerId: user.id,
+      isAdminScanner: user.role == UserRole.admin,
     );
 
     if (!mounted) return;
-
-    // Tutup dialog loading
-    Navigator.of(context).pop();
-
-    // Tampilkan dialog hasil verifikasi
-    switch (result) {
-      case TicketValid(:final ticket):
-        await _showValidTicketDialog(ticket);
-      case TicketAlreadyUsed(:final ticket):
-        await _showAlreadyUsedDialog(ticket);
-      case TicketNotFound():
-        await _showInvalidTicketDialog();
-      case VerificationError(:final message):
-        await _showErrorDialog(message);
-    }
+    await _showVerificationDialog(result);
 
     if (mounted) {
-      setState(() => _isProcessing = false);
-      _controller.start();
+      setState(() {
+        _isVerifying = false;
+        _lastScannedCode = null;
+      });
     }
   }
 
-  // ── Dialogs ───────────────────────────────────────────────────────────────
-
-  void _showLoadingDialog() {
-    showDialog<void>(
+  Future<void> _openManualInput() async {
+    final controller = TextEditingController();
+    final submitted = await showModalBottomSheet<String>(
       context: context,
-      barrierDismissible: false,
-      builder: (context) => const PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) {
+        final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 20),
-              Expanded(
-                child: Text('Memverifikasi tiket...'),
+              Text(
+                'Verifikasi Kode Tiket Manual',
+                style: Theme.of(ctx).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Masukkan kode tiket (mis. TIX-SW2026-A101 atau UUID) untuk memvalidasi.',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+                decoration: const InputDecoration(
+                  labelText: 'Kode Tiket',
+                  hintText: 'Tempel atau ketik kode tiket',
+                  prefixIcon: Icon(Icons.qr_code_rounded),
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () =>
+                      Navigator.of(ctx).pop(controller.text.trim()),
+                  child: const Text('Verifikasi Tiket'),
+                ),
               ),
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
+    controller.dispose();
+    if (submitted != null && submitted.isNotEmpty) {
+      await _verifyCode(submitted);
+    }
   }
 
-  /// Dialog untuk tiket valid — warna hijau.
-  Future<void> _showValidTicketDialog(TicketModel ticket) async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => _VerificationResultDialog(
-        type: _VerificationResultType.valid,
-        title: 'Tiket Valid — Izinkan Masuk',
-        icon: Icons.check_circle_rounded,
-        iconColor: const Color(0xFF2E7D32),
-        headerColor: const Color(0xFFE8F5E9),
-        content: _TicketInfoContent(ticket: ticket),
-        onScanAgain: () => Navigator.of(context).pop(),
-      ),
-    );
-  }
-
-  /// Dialog untuk tiket sudah digunakan — warna oranye/kuning.
-  Future<void> _showAlreadyUsedDialog(TicketModel ticket) async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => _VerificationResultDialog(
-        type: _VerificationResultType.alreadyUsed,
-        title: 'Tiket Sudah Digunakan',
-        icon: Icons.warning_rounded,
-        iconColor: const Color(0xFFE65100),
-        headerColor: const Color(0xFFFFF3E0),
-        content: _AlreadyUsedContent(ticket: ticket),
-        onScanAgain: () => Navigator.of(context).pop(),
-      ),
-    );
-  }
-
-  /// Dialog untuk tiket tidak valid — warna merah.
-  Future<void> _showInvalidTicketDialog() async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => _VerificationResultDialog(
-        type: _VerificationResultType.invalid,
-        title: 'Tiket Tidak Valid',
-        icon: Icons.cancel_rounded,
-        iconColor: const Color(0xFFC62828),
-        headerColor: const Color(0xFFFFEBEE),
-        content: const Padding(
-          padding: EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            'Kode QR ini tidak terdaftar dalam sistem. '
-            'Pastikan tiket yang dipindai adalah tiket resmi.',
-            textAlign: TextAlign.center,
-          ),
-        ),
-        onScanAgain: () => Navigator.of(context).pop(),
-      ),
-    );
-  }
-
-  /// Dialog untuk error teknis.
-  Future<void> _showErrorDialog(String message) async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.error_outline, color: Colors.red),
-            SizedBox(width: 8),
-            Text('Gagal Memverifikasi'),
-          ],
-        ),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Coba Lagi'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ── Torch ─────────────────────────────────────────────────────────────────
-
-  void _toggleTorch() {
-    _controller.toggleTorch();
-    setState(() => _torchOn = !_torchOn);
-  }
-
-  // ── Build ─────────────────────────────────────────────────────────────────
-
-  @override
-  Widget build(BuildContext context) {
+  Future<void> _showVerificationDialog(VerificationResult result) async {
     final theme = Theme.of(context);
+    final c = context.appColors;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: const Text(
-          'Pemindai QR Code',
-          style: TextStyle(color: Colors.white),
-        ),
-        actions: [
-          Semantics(
-            label: _torchOn ? 'Matikan senter' : 'Nyalakan senter',
-            button: true,
-            child: IconButton(
-              icon: Icon(
-                _torchOn ? Icons.flash_on : Icons.flash_off,
-                color: _torchOn ? Colors.yellow : Colors.white,
-              ),
-              tooltip: _torchOn ? 'Matikan senter' : 'Nyalakan senter',
-              onPressed: _toggleTorch,
-            ),
-          ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          // ── Kamera pemindai ────────────────────────────────────────────
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-            errorBuilder: (context, error, child) {
-              return _CameraErrorWidget(error: error);
-            },
-          ),
+    late final Color accentColor;
+    late final Color headerBg;
+    late final Color headerFg;
+    late final IconData icon;
+    late final String title;
+    late final String subtitle;
 
-          // ── Overlay pemindai (viewfinder) ──────────────────────────────
-          _ScannerOverlay(theme: theme),
+    switch (result) {
+      case TicketValid():
+        accentColor = c.success;
+        headerBg = c.successContainer;
+        headerFg = c.onSuccessContainer;
+        icon = Icons.check_circle_rounded;
+        title = 'Tiket Valid — Silakan Masuk';
+        subtitle = 'Tiket aktif dan telah ditandai sebagai sudah digunakan.';
+      case TicketAlreadyUsed(:final ticket):
+        accentColor = c.warning;
+        headerBg = c.warningContainer;
+        headerFg = c.onWarningContainer;
+        icon = Icons.warning_amber_rounded;
+        title = 'Tiket Sudah Digunakan';
+        subtitle = ticket.usedAt != null
+            ? 'Sudah dipindai pada ${AppFormatters.formatDate(ticket.usedAt!)}.'
+            : 'Tiket ini sudah pernah dipindai sebelumnya.';
+      case TicketCancelled():
+        accentColor = c.danger;
+        headerBg = c.dangerContainer;
+        headerFg = c.onDangerContainer;
+        icon = Icons.block_rounded;
+        title = 'Tiket Dibatalkan';
+        subtitle = 'Tiket ini telah dibatalkan dan tidak berlaku lagi.';
+      case TicketNotFound():
+        accentColor = c.danger;
+        headerBg = c.dangerContainer;
+        headerFg = c.onDangerContainer;
+        icon = Icons.cancel_rounded;
+        title = 'Tiket Tidak Ditemukan';
+        subtitle = 'Kode QR tidak terdaftar di sistem TiketKu.';
+      case VerificationError(:final message):
+        accentColor = c.danger;
+        headerBg = c.dangerContainer;
+        headerFg = c.onDangerContainer;
+        icon = Icons.error_outline_rounded;
+        title = 'Gagal Memverifikasi';
+        subtitle = message;
+    }
 
-          // ── Petunjuk di bagian bawah ───────────────────────────────────
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [Colors.black87, Colors.transparent],
-                ),
-              ),
+    final ticket = switch (result) {
+      TicketValid(:final ticket) => ticket,
+      TicketAlreadyUsed(:final ticket) => ticket,
+      TicketCancelled(:final ticket) => ticket,
+      _ => null,
+    };
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              color: headerBg,
               child: Column(
-                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Semantics(
-                    label: 'Arahkan kamera ke QR Code tiket',
-                    child: Text(
-                      'Arahkan kamera ke QR Code tiket',
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
+                  Icon(icon, size: 48, color: accentColor),
+                  const SizedBox(height: 10),
                   Text(
-                    'Pastikan QR Code berada di dalam bingkai',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: Colors.white70,
+                    title,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: headerFg,
+                      fontWeight: FontWeight.w700,
                     ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: theme.textTheme.bodySmall?.copyWith(color: headerFg),
                     textAlign: TextAlign.center,
                   ),
                 ],
               ),
             ),
-          ),
-        ],
+            if (ticket != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Column(
+                  children: [
+                    _ScanInfoRow(label: 'Acara', value: ticket.eventName),
+                    _ScanInfoRow(label: 'Jenis Tiket', value: ticket.ticketTypeName),
+                    if (ticket.seatNumber != null)
+                      _ScanInfoRow(label: 'Kursi', value: ticket.seatNumber!),
+                    _ScanInfoRow(label: 'Kode', value: ticket.code),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Pindai Berikutnya'),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
-}
-
-// ---------------------------------------------------------------------------
-// Tipe hasil verifikasi (untuk styling)
-// ---------------------------------------------------------------------------
-
-enum _VerificationResultType { valid, alreadyUsed, invalid }
-
-// ---------------------------------------------------------------------------
-// Dialog hasil verifikasi
-// ---------------------------------------------------------------------------
-
-/// Dialog generik untuk menampilkan hasil verifikasi tiket.
-class _VerificationResultDialog extends StatelessWidget {
-  const _VerificationResultDialog({
-    required this.type,
-    required this.title,
-    required this.icon,
-    required this.iconColor,
-    required this.headerColor,
-    required this.content,
-    required this.onScanAgain,
-  });
-
-  final _VerificationResultType type;
-  final String title;
-  final IconData icon;
-  final Color iconColor;
-  final Color headerColor;
-  final Widget content;
-  final VoidCallback onScanAgain;
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Pemindai QR Tiket'),
+        actions: [
+          IconButton(
+            tooltip: 'Input kode manual',
+            onPressed: _openManualInput,
+            icon: const Icon(Icons.keyboard_alt_outlined),
+          ),
+          if (!kIsWeb) ...[
+            IconButton(
+              tooltip: _torchEnabled ? 'Matikan lampu kilat' : 'Nyalakan lampu kilat',
+              onPressed: () {
+                _scannerController.toggleTorch();
+                setState(() => _torchEnabled = !_torchEnabled);
+              },
+              icon: Icon(
+                _torchEnabled ? Icons.flash_on_rounded : Icons.flash_off_rounded,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Ganti kamera',
+              onPressed: () => _scannerController.switchCamera(),
+              icon: const Icon(Icons.cameraswitch_outlined),
+            ),
+          ],
+        ],
+      ),
+      body: Stack(
         children: [
-          // ── Header berwarna ──────────────────────────────────────────
-          Container(
-            width: double.infinity,
-            color: headerColor,
-            padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
-            child: Column(
-              children: [
-                Icon(icon, color: iconColor, size: 56),
-                const SizedBox(height: 12),
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: iconColor,
+          MobileScanner(
+            controller: _scannerController,
+            onDetect: _onDetect,
+            errorBuilder: (context, error, child) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 380),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.no_photography_outlined,
+                          size: 56,
+                          color: cs.primary,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Kamera Tidak Tersedia',
+                          style: theme.textTheme.headlineSmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Pastikan izin kamera diaktifkan, atau verifikasi tiket menggunakan kode manual.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: context.appColors.mutedText,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 18),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: _openManualInput,
+                            icon: const Icon(Icons.keyboard_alt_outlined),
+                            label: const Text('Input Kode Tiket Manual'),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: () => _scannerController.start(),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Coba Kamera Lagi'),
+                        ),
+                      ],
+                    ),
                   ),
-                  textAlign: TextAlign.center,
                 ),
-              ],
+              );
+            },
+          ),
+
+          // ── Overlay Bingkai Scan & Tombol Input Manual ──────────────────
+          IgnorePointer(
+            ignoring: true,
+            child: Center(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final boxSize =
+                      (constraints.biggest.shortestSide * 0.62).clamp(180.0, 270.0);
+                  return Container(
+                    width: boxSize,
+                    height: boxSize,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: cs.primary, width: 3),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                  );
+                },
+              ),
             ),
           ),
 
-          // ── Konten detail ────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: content,
-          ),
-
-          // ── Tombol pindai lagi ───────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: onScanAgain,
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('Pindai Lagi'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: iconColor,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 20,
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: ElevatedButton.icon(
+                    onPressed: _isVerifying ? null : _openManualInput,
+                    icon: const Icon(Icons.keyboard_alt_outlined),
+                    label: const Text('Input Kode Tiket Manual'),
+                  ),
                 ),
               ),
             ),
@@ -400,314 +381,39 @@ class _VerificationResultDialog extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Konten info tiket valid
-// ---------------------------------------------------------------------------
-
-/// Menampilkan informasi pemegang tiket saat tiket valid.
-class _TicketInfoContent extends StatelessWidget {
-  const _TicketInfoContent({required this.ticket});
-
-  final TicketModel ticket;
-
-  @override
-  Widget build(BuildContext context) {
-    final dateFormat = DateFormat('dd MMMM yyyy, HH:mm', 'id_ID');
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _InfoRow(
-          label: 'Acara',
-          value: ticket.eventName,
-        ),
-        _InfoRow(
-          label: 'Jenis Tiket',
-          value: ticket.ticketTypeName,
-        ),
-        if (ticket.seatNumber != null)
-          _InfoRow(
-            label: 'Nomor Kursi',
-            value: ticket.seatNumber!,
-          ),
-        _InfoRow(
-          label: 'Tanggal Acara',
-          value: dateFormat.format(ticket.eventDate),
-        ),
-        _InfoRow(
-          label: 'Lokasi',
-          value: ticket.eventLocation,
-        ),
-        _InfoRow(
-          label: 'Kode Tiket',
-          value: ticket.code,
-          isCode: true,
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Konten tiket sudah digunakan
-// ---------------------------------------------------------------------------
-
-/// Menampilkan peringatan dan waktu penggunaan sebelumnya.
-class _AlreadyUsedContent extends StatelessWidget {
-  const _AlreadyUsedContent({required this.ticket});
-
-  final TicketModel ticket;
-
-  @override
-  Widget build(BuildContext context) {
-    final dateFormat = DateFormat('dd MMMM yyyy, HH:mm', 'id_ID');
-    final usedAtText = ticket.usedAt != null
-        ? dateFormat.format(ticket.usedAt!)
-        : 'Waktu tidak tersedia';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _InfoRow(label: 'Acara', value: ticket.eventName),
-        _InfoRow(label: 'Jenis Tiket', value: ticket.ticketTypeName),
-        if (ticket.seatNumber != null)
-          _InfoRow(label: 'Nomor Kursi', value: ticket.seatNumber!),
-        _InfoRow(
-          label: 'Digunakan Pada',
-          value: usedAtText,
-          valueColor: const Color(0xFFE65100),
-        ),
-        _InfoRow(
-          label: 'Kode Tiket',
-          value: ticket.code,
-          isCode: true,
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Row info tiket
-// ---------------------------------------------------------------------------
-
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({
-    required this.label,
-    required this.value,
-    this.valueColor,
-    this.isCode = false,
-  });
-
+class _ScanInfoRow extends StatelessWidget {
   final String label;
   final String value;
-  final Color? valueColor;
-  final bool isCode;
+
+  const _ScanInfoRow({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 110,
+            width: 90,
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 13,
-                color: Colors.black54,
-                fontWeight: FontWeight.w500,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: context.appColors.mutedText,
               ),
             ),
           ),
-          const SizedBox(width: 8),
           Expanded(
             child: Text(
               value,
-              style: TextStyle(
-                fontSize: 13,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodyMedium?.copyWith(
                 fontWeight: FontWeight.w600,
-                color: valueColor ?? Colors.black87,
-                fontFamily: isCode ? 'monospace' : null,
               ),
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Overlay viewfinder
-// ---------------------------------------------------------------------------
-
-/// Widget overlay yang menampilkan bingkai pemindai di tengah layar.
-class _ScannerOverlay extends StatelessWidget {
-  const _ScannerOverlay({required this.theme});
-
-  final ThemeData theme;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _OverlayPainter(
-        borderColor: theme.colorScheme.primary,
-      ),
-      child: const SizedBox.expand(),
-    );
-  }
-}
-
-/// [CustomPainter] yang menggambar area gelap di luar bingkai pemindai
-/// dan sudut-sudut bingkai berwarna primer.
-class _OverlayPainter extends CustomPainter {
-  _OverlayPainter({required this.borderColor});
-
-  final Color borderColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const double scanAreaSize = 260.0;
-    const double cornerLength = 28.0;
-    const double cornerWidth = 4.0;
-    const double cornerRadius = 4.0;
-
-    final centerX = size.width / 2;
-    final centerY = size.height / 2;
-
-    final scanRect = Rect.fromCenter(
-      center: Offset(centerX, centerY),
-      width: scanAreaSize,
-      height: scanAreaSize,
-    );
-
-    // Gambar overlay gelap di luar area pemindai
-    final overlayPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.55);
-    final fullRect = Rect.fromLTWH(0, 0, size.width, size.height);
-    final overlayPath = Path()
-      ..addRect(fullRect)
-      ..addRRect(
-        RRect.fromRectAndRadius(scanRect, const Radius.circular(cornerRadius)),
-      )
-      ..fillType = PathFillType.evenOdd;
-    canvas.drawPath(overlayPath, overlayPaint);
-
-    // Gambar sudut-sudut bingkai
-    final cornerPaint = Paint()
-      ..color = borderColor
-      ..strokeWidth = cornerWidth
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final l = scanRect.left;
-    final t = scanRect.top;
-    final r = scanRect.right;
-    final b = scanRect.bottom;
-
-    // Sudut kiri atas
-    canvas.drawPath(
-      Path()
-        ..moveTo(l, t + cornerLength)
-        ..lineTo(l, t + cornerRadius)
-        ..arcToPoint(Offset(l + cornerRadius, t),
-            radius: const Radius.circular(cornerRadius))
-        ..lineTo(l + cornerLength, t),
-      cornerPaint,
-    );
-
-    // Sudut kanan atas
-    canvas.drawPath(
-      Path()
-        ..moveTo(r - cornerLength, t)
-        ..lineTo(r - cornerRadius, t)
-        ..arcToPoint(Offset(r, t + cornerRadius),
-            radius: const Radius.circular(cornerRadius))
-        ..lineTo(r, t + cornerLength),
-      cornerPaint,
-    );
-
-    // Sudut kiri bawah
-    canvas.drawPath(
-      Path()
-        ..moveTo(l, b - cornerLength)
-        ..lineTo(l, b - cornerRadius)
-        ..arcToPoint(Offset(l + cornerRadius, b),
-            radius: const Radius.circular(cornerRadius),
-            clockwise: false)
-        ..lineTo(l + cornerLength, b),
-      cornerPaint,
-    );
-
-    // Sudut kanan bawah
-    canvas.drawPath(
-      Path()
-        ..moveTo(r - cornerLength, b)
-        ..lineTo(r - cornerRadius, b)
-        ..arcToPoint(Offset(r, b - cornerRadius),
-            radius: const Radius.circular(cornerRadius),
-            clockwise: false)
-        ..lineTo(r, b - cornerLength),
-      cornerPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _OverlayPainter oldDelegate) =>
-      oldDelegate.borderColor != borderColor;
-}
-
-// ---------------------------------------------------------------------------
-// Widget error kamera
-// ---------------------------------------------------------------------------
-
-class _CameraErrorWidget extends StatelessWidget {
-  const _CameraErrorWidget({required this.error});
-
-  final MobileScannerException error;
-
-  String get _errorMessage {
-    switch (error.errorCode) {
-      case MobileScannerErrorCode.permissionDenied:
-        return 'Izin kamera ditolak.\nBuka Pengaturan dan izinkan akses kamera untuk aplikasi ini.';
-      case MobileScannerErrorCode.unsupported:
-        return 'Perangkat ini tidak mendukung pemindaian QR Code.';
-      default:
-        return 'Gagal mengakses kamera.\nSilakan coba lagi.';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: Colors.black,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.camera_alt_outlined,
-                color: Colors.white54,
-                size: 64,
-              ),
-              const SizedBox(height: 16),
-              Text(
-                _errorMessage,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  height: 1.5,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

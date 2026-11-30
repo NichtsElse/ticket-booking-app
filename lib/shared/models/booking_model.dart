@@ -1,5 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
 import 'enums.dart';
+import 'firestore_parse_utils.dart';
 
 /// Model data untuk pemesanan tiket.
 /// Koleksi Firestore: `bookings/{bookingId}`
@@ -8,33 +11,24 @@ class BookingModel {
   final String userId;
   final String eventId;
   final String eventName;
+  final DateTime? eventDate;
+  final String? eventLocation;
+  final String? eventBannerUrl;
   final String ticketTypeId;
   final String ticketTypeName;
-
-  /// Jumlah tiket yang dipesan (1–5)
   final int quantity;
-
   final double pricePerTicket;
   final double serviceFee;
   final double totalAmount;
-
   final BookingStatus status;
-
-  /// Kode tiket UUID v4; diisi setelah pembayaran berhasil
   final List<String> ticketCodes;
-
-  /// Nomor kursi; null jika acara tidak memiliki peta kursi
   final List<String>? seatNumbers;
-
   final String ordererName;
   final String ordererEmail;
   final String ordererPhone;
-
+  final String? paymentMethod;
   final DateTime createdAt;
-
-  /// Batas waktu pembayaran: createdAt + 15 menit
   final DateTime? expiresAt;
-
   final DateTime? paidAt;
   final DateTime? cancelledAt;
 
@@ -43,6 +37,9 @@ class BookingModel {
     required this.userId,
     required this.eventId,
     required this.eventName,
+    this.eventDate,
+    this.eventLocation,
+    this.eventBannerUrl,
     required this.ticketTypeId,
     required this.ticketTypeName,
     required this.quantity,
@@ -55,59 +52,64 @@ class BookingModel {
     required this.ordererName,
     required this.ordererEmail,
     required this.ordererPhone,
+    this.paymentMethod,
     required this.createdAt,
     this.expiresAt,
     this.paidAt,
     this.cancelledAt,
   });
 
-  /// Apakah pemesanan sudah kadaluarsa
   bool get isExpired =>
       expiresAt != null && DateTime.now().isAfter(expiresAt!);
 
-  /// Membuat [BookingModel] dari dokumen Firestore.
   factory BookingModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return BookingModel.fromMap(data, id: doc.id);
+  }
+
+  factory BookingModel.fromMap(Map<String, dynamic> data, {String? id}) {
     return BookingModel(
-      id: doc.id,
-      userId: data['userId'] as String,
-      eventId: data['eventId'] as String,
-      eventName: data['eventName'] as String,
-      ticketTypeId: data['ticketTypeId'] as String,
-      ticketTypeName: data['ticketTypeName'] as String,
-      quantity: data['quantity'] as int,
-      pricePerTicket: (data['pricePerTicket'] as num).toDouble(),
-      serviceFee: (data['serviceFee'] as num).toDouble(),
-      totalAmount: (data['totalAmount'] as num).toDouble(),
+      id: id ?? (data['id'] as String? ?? ''),
+      userId: (data['userId'] as String?) ?? '',
+      eventId: (data['eventId'] as String?) ?? '',
+      eventName: (data['eventName'] as String?) ?? '',
+      eventDate: parseNullableDateTime(data['eventDate']),
+      eventLocation: data['eventLocation'] as String?,
+      eventBannerUrl: data['eventBannerUrl'] as String?,
+      ticketTypeId: (data['ticketTypeId'] as String?) ?? '',
+      ticketTypeName: (data['ticketTypeName'] as String?) ?? '',
+      quantity: (data['quantity'] as num?)?.toInt() ?? 1,
+      pricePerTicket: (data['pricePerTicket'] as num?)?.toDouble() ?? 0.0,
+      serviceFee: (data['serviceFee'] as num?)?.toDouble() ?? 0.0,
+      totalAmount: (data['totalAmount'] as num?)?.toDouble() ?? 0.0,
       status: BookingStatusExtension.fromString(
-          data['status'] as String? ?? 'menunggu_pembayaran'),
+        (data['status'] as String?) ?? 'menunggu_pembayaran',
+      ),
       ticketCodes: List<String>.from(
-          (data['ticketCodes'] as List<dynamic>?) ?? []),
+        (data['ticketCodes'] as List<dynamic>?) ?? const [],
+      ),
       seatNumbers: data['seatNumbers'] != null
           ? List<String>.from(data['seatNumbers'] as List<dynamic>)
           : null,
-      ordererName: data['ordererName'] as String,
-      ordererEmail: data['ordererEmail'] as String,
-      ordererPhone: data['ordererPhone'] as String,
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
-      expiresAt: data['expiresAt'] != null
-          ? (data['expiresAt'] as Timestamp).toDate()
-          : null,
-      paidAt: data['paidAt'] != null
-          ? (data['paidAt'] as Timestamp).toDate()
-          : null,
-      cancelledAt: data['cancelledAt'] != null
-          ? (data['cancelledAt'] as Timestamp).toDate()
-          : null,
+      ordererName: (data['ordererName'] as String?) ?? '',
+      ordererEmail: (data['ordererEmail'] as String?) ?? '',
+      ordererPhone: (data['ordererPhone'] as String?) ?? '',
+      paymentMethod: data['paymentMethod'] as String?,
+      createdAt: parseDateTime(data['createdAt']),
+      expiresAt: parseNullableDateTime(data['expiresAt']),
+      paidAt: parseNullableDateTime(data['paidAt']),
+      cancelledAt: parseNullableDateTime(data['cancelledAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'userId': userId,
       'eventId': eventId,
       'eventName': eventName,
+      'eventDate': eventDate != null ? Timestamp.fromDate(eventDate!) : null,
+      'eventLocation': eventLocation,
+      'eventBannerUrl': eventBannerUrl,
       'ticketTypeId': ticketTypeId,
       'ticketTypeName': ticketTypeName,
       'quantity': quantity,
@@ -120,21 +122,52 @@ class BookingModel {
       'ordererName': ordererName,
       'ordererEmail': ordererEmail,
       'ordererPhone': ordererPhone,
+      'paymentMethod': paymentMethod,
       'createdAt': Timestamp.fromDate(createdAt),
-      'expiresAt':
-          expiresAt != null ? Timestamp.fromDate(expiresAt!) : null,
+      'expiresAt': expiresAt != null ? Timestamp.fromDate(expiresAt!) : null,
       'paidAt': paidAt != null ? Timestamp.fromDate(paidAt!) : null,
       'cancelledAt':
           cancelledAt != null ? Timestamp.fromDate(cancelledAt!) : null,
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'userId': userId,
+      'eventId': eventId,
+      'eventName': eventName,
+      'eventDate': eventDate?.toIso8601String(),
+      'eventLocation': eventLocation,
+      'eventBannerUrl': eventBannerUrl,
+      'ticketTypeId': ticketTypeId,
+      'ticketTypeName': ticketTypeName,
+      'quantity': quantity,
+      'pricePerTicket': pricePerTicket,
+      'serviceFee': serviceFee,
+      'totalAmount': totalAmount,
+      'status': status.value,
+      'ticketCodes': ticketCodes,
+      'seatNumbers': seatNumbers,
+      'ordererName': ordererName,
+      'ordererEmail': ordererEmail,
+      'ordererPhone': ordererPhone,
+      'paymentMethod': paymentMethod,
+      'createdAt': createdAt.toIso8601String(),
+      'expiresAt': expiresAt?.toIso8601String(),
+      'paidAt': paidAt?.toIso8601String(),
+      'cancelledAt': cancelledAt?.toIso8601String(),
+    };
+  }
+
   BookingModel copyWith({
     String? id,
     String? userId,
     String? eventId,
     String? eventName,
+    DateTime? eventDate,
+    String? eventLocation,
+    String? eventBannerUrl,
     String? ticketTypeId,
     String? ticketTypeName,
     int? quantity,
@@ -147,6 +180,7 @@ class BookingModel {
     String? ordererName,
     String? ordererEmail,
     String? ordererPhone,
+    String? paymentMethod,
     DateTime? createdAt,
     DateTime? expiresAt,
     DateTime? paidAt,
@@ -161,6 +195,9 @@ class BookingModel {
       userId: userId ?? this.userId,
       eventId: eventId ?? this.eventId,
       eventName: eventName ?? this.eventName,
+      eventDate: eventDate ?? this.eventDate,
+      eventLocation: eventLocation ?? this.eventLocation,
+      eventBannerUrl: eventBannerUrl ?? this.eventBannerUrl,
       ticketTypeId: ticketTypeId ?? this.ticketTypeId,
       ticketTypeName: ticketTypeName ?? this.ticketTypeName,
       quantity: quantity ?? this.quantity,
@@ -174,9 +211,9 @@ class BookingModel {
       ordererName: ordererName ?? this.ordererName,
       ordererEmail: ordererEmail ?? this.ordererEmail,
       ordererPhone: ordererPhone ?? this.ordererPhone,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
       createdAt: createdAt ?? this.createdAt,
-      expiresAt:
-          clearExpiresAt ? null : (expiresAt ?? this.expiresAt),
+      expiresAt: clearExpiresAt ? null : (expiresAt ?? this.expiresAt),
       paidAt: clearPaidAt ? null : (paidAt ?? this.paidAt),
       cancelledAt:
           clearCancelledAt ? null : (cancelledAt ?? this.cancelledAt),
@@ -188,10 +225,58 @@ class BookingModel {
       identical(this, other) ||
       other is BookingModel &&
           runtimeType == other.runtimeType &&
-          id == other.id;
+          id == other.id &&
+          userId == other.userId &&
+          eventId == other.eventId &&
+          eventName == other.eventName &&
+          eventDate == other.eventDate &&
+          eventLocation == other.eventLocation &&
+          eventBannerUrl == other.eventBannerUrl &&
+          ticketTypeId == other.ticketTypeId &&
+          ticketTypeName == other.ticketTypeName &&
+          quantity == other.quantity &&
+          pricePerTicket == other.pricePerTicket &&
+          serviceFee == other.serviceFee &&
+          totalAmount == other.totalAmount &&
+          status == other.status &&
+          listEquals(ticketCodes, other.ticketCodes) &&
+          listEquals(seatNumbers, other.seatNumbers) &&
+          ordererName == other.ordererName &&
+          ordererEmail == other.ordererEmail &&
+          ordererPhone == other.ordererPhone &&
+          paymentMethod == other.paymentMethod &&
+          createdAt == other.createdAt &&
+          expiresAt == other.expiresAt &&
+          paidAt == other.paidAt &&
+          cancelledAt == other.cancelledAt;
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hashAll([
+        id,
+        userId,
+        eventId,
+        eventName,
+        eventDate,
+        eventLocation,
+        eventBannerUrl,
+        ticketTypeId,
+        ticketTypeName,
+        quantity,
+        pricePerTicket,
+        serviceFee,
+        totalAmount,
+        status,
+        Object.hashAll(ticketCodes),
+        seatNumbers == null ? null : Object.hashAll(seatNumbers!),
+        ordererName,
+        ordererEmail,
+        ordererPhone,
+        paymentMethod,
+        createdAt,
+        expiresAt,
+        paidAt,
+        cancelledAt,
+      ]);
 
   @override
   String toString() =>

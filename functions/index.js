@@ -115,6 +115,9 @@ exports.createMidtransTransaction = functions.https.onCall(
       );
     }
 
+    // ── Hitung total dari dokumen booking di Firestore (anti-tampering) ──
+    const verifiedAmount = Math.round(Number(booking.totalAmount));
+
     // ── Buat order ID unik ───────────────────────────────────────────────
     const orderId = `ORDER-${bookingId}-${Date.now()}`;
 
@@ -152,7 +155,7 @@ exports.createMidtransTransaction = functions.https.onCall(
         {
           transaction_details: {
             order_id: orderId,
-            gross_amount: Math.round(amount),
+            gross_amount: verifiedAmount,
           },
           customer_details: {
             first_name: customerName,
@@ -212,7 +215,7 @@ exports.createMidtransTransaction = functions.https.onCall(
     await paymentRef.set({
       bookingId: bookingId,
       userId: context.auth.uid,
-      amount: Math.round(amount),
+      amount: verifiedAmount,
       method: 'pending', // akan diperbarui saat webhook diterima
       midtransOrderId: orderId,
       snapToken: snapToken,
@@ -369,6 +372,18 @@ exports.midtransWebhook = functions.https.onRequest(async (req, res) => {
     return res.status(200).json({ message: 'Booking sudah diproses sebelumnya.' });
   }
 
+  // Verifikasi jumlah pembayaran sesuai tagihan di Firestore
+  if (Math.round(Number(grossAmount)) !== Math.round(Number(booking.totalAmount))) {
+    functions.logger.warn(
+      `Nominal webhook tidak cocok: bookingId=${bookingId}, received=${grossAmount}, expected=${booking.totalAmount}`,
+    );
+    return res.status(400).json({ error: 'Nominal pembayaran tidak cocok.' });
+  }
+
+  // Ambil detail event untuk mengisi eventDate dan eventLocation di tiket
+  const eventSnap = await db.collection('events').doc(booking.eventId).get();
+  const eventData = eventSnap.exists ? eventSnap.data() : null;
+
   // ── Cari dokumen payment berdasarkan midtransOrderId ─────────────────
   const paymentsSnap = await db
     .collection('payments')
@@ -404,8 +419,10 @@ exports.midtransWebhook = functions.https.onRequest(async (req, res) => {
 
         // Ambil data event untuk mengisi eventDate dan eventLocation di tiket
         // (dibaca di luar transaksi karena hanya baca, tidak perlu atomik)
-        let eventDate = null;
-        let eventLocation = booking.eventLocation || '';
+        const eventDate = booking.eventDate || (eventData && eventData.startDate) || now;
+        const eventLocation =
+          booking.eventLocation ||
+          (eventData ? `${eventData.location || ''}${eventData.city ? `, ${eventData.city}` : ''}` : '');
 
         // a. Update booking: status = 'berhasil', paidAt, ticketCodes
         transaction.update(bookingRef, {
@@ -430,7 +447,7 @@ exports.midtransWebhook = functions.https.onRequest(async (req, res) => {
             userId: booking.userId,
             eventId: booking.eventId,
             eventName: booking.eventName || '',
-            eventDate: booking.eventDate || null,
+            eventDate: eventDate,
             eventLocation: eventLocation,
             ticketTypeName: booking.ticketTypeName || '',
             seatNumber: null,
@@ -1248,6 +1265,12 @@ exports.expireBookings = functions.pubsub
  * Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 14.11
  */
 exports.seedDemoData = functions.https.onCall(async (data, context) => {
+  if (!context.auth && process.env.FUNCTIONS_EMULATOR !== 'true') {
+    throw new functions.https.HttpsError(
+      'unauthenticated',
+      'Autentikasi diperlukan untuk menjalankan seedDemoData.',
+    );
+  }
   const { v4: uuidv4 } = require('uuid');
 
   const force = data && data.force === true;

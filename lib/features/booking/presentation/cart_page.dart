@@ -1,178 +1,78 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
 import '../../../core/utils/validators.dart';
-import '../../../features/auth/domain/auth_provider.dart';
+import '../../../shared/models/enums.dart';
+import '../../../shared/widgets/app_state_views.dart';
+import '../../../shared/widgets/quantity_stepper.dart';
+import '../../../shared/widgets/responsive_center.dart';
+import '../../../shared/widgets/sticky_bottom_bar.dart';
+import '../../auth/domain/auth_provider.dart';
 import '../domain/cart_item.dart';
 import '../domain/cart_provider.dart';
 import '../domain/checkout_provider.dart';
 
-/// Halaman keranjang belanja.
-///
-/// Menampilkan daftar tiket yang dipilih, jumlah, harga per tiket,
-/// dan total harga keseluruhan.
-///
-/// Requirements: 5.1, 5.2, 5.3, 5.4, 13.6
+/// Halaman keranjang belanja tiket.
 class CartPage extends ConsumerStatefulWidget {
   const CartPage({super.key});
-
-  /// Format harga ke format Rupiah Indonesia.
-  static String formatPrice(double price) {
-    if (price == 0) return 'Gratis';
-    return NumberFormat.currency(
-      locale: 'id_ID',
-      symbol: 'Rp ',
-      decimalDigits: 0,
-    ).format(price);
-  }
 
   @override
   ConsumerState<CartPage> createState() => _CartPageState();
 }
 
 class _CartPageState extends ConsumerState<CartPage> {
-  // Form untuk data pemesan — ditampilkan dalam dialog sebelum checkout
-  final _formKey = GlobalKey<FormState>();
-  final _namaController = TextEditingController();
-  final _emailController = TextEditingController();
-  final _teleponController = TextEditingController();
-
-  @override
-  void dispose() {
-    _namaController.dispose();
-    _emailController.dispose();
-    _teleponController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cartState = ref.watch(cartProvider);
-    final checkoutState = ref.watch(checkoutProvider);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Keranjang'),
-        actions: [
-          if (cartState.items.isNotEmpty)
-            Semantics(
-              label: 'Kosongkan keranjang',
-              button: true,
-              child: TextButton(
-                onPressed: () => _confirmClearCart(context),
-                child: const Text('Kosongkan'),
-              ),
-            ),
-        ],
-      ),
-      body: Stack(
-        children: [
-          cartState.isEmpty
-              ? _EmptyCartView(
-                  onJelajahiAcara: () => context.go('/beranda'),
-                )
-              : _CartItemList(
-                  items: cartState.items,
-                  onUpdateQuantity: (eventId, ticketTypeId, qty) {
-                    ref
-                        .read(cartProvider.notifier)
-                        .updateQuantity(eventId, ticketTypeId, qty);
-                  },
-                  onRemoveItem: (eventId, ticketTypeId) {
-                    ref
-                        .read(cartProvider.notifier)
-                        .removeItem(eventId, ticketTypeId);
-                  },
-                ),
-          // Loading overlay saat membuat booking
-          if (checkoutState.isLoading)
-            Container(
-              color: Colors.black.withValues(alpha: 0.3),
-              child: const Center(
-                child: Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 16),
-                        Text('Memproses pemesanan...'),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-      bottomNavigationBar: cartState.isEmpty
-          ? null
-          : _CartBottomBar(
-              totalPrice: cartState.totalPrice,
-              isLoading: checkoutState.isLoading,
-              onLanjutPembayaran: () => _mulaiCheckout(context),
-            ),
-    );
-  }
-
-  /// Menampilkan dialog form data pemesan, lalu membuat booking.
-  Future<void> _mulaiCheckout(BuildContext context) async {
-    // Auto-fill dari data profil user yang sedang login
+  Future<void> _openOrdererSheet() async {
     final user = ref.read(authStateProvider).valueOrNull;
-    _namaController.text = user?.name ?? '';
-    _emailController.text = user?.email ?? '';
-    _teleponController.text = user?.phone ?? '';
-    _formKey.currentState?.reset();
-
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showModalBottomSheet<_OrdererInfo>(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _OrdererDialog(
-        formKey: _formKey,
-        namaController: _namaController,
-        emailController: _emailController,
-        teleponController: _teleponController,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _OrdererBottomSheet(
+        initialName: user?.name ?? '',
+        initialEmail: user?.email ?? '',
+        initialPhone: user?.phone ?? '',
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed == null || !mounted) return;
 
     final booking = await ref.read(checkoutProvider.notifier).buatBooking(
-          ordererName: _namaController.text.trim(),
-          ordererEmail: _emailController.text.trim(),
-          ordererPhone: _teleponController.text.trim(),
+          ordererName: confirmed.name,
+          ordererEmail: confirmed.email,
+          ordererPhone: confirmed.phone,
         );
 
     if (!mounted) return;
 
-    if (booking != null) {
-      // Navigasi ke halaman checkout dengan bookingId
-      context.go('/checkout/${booking.id}');
+    if (booking == null) {
+      final err = ref.read(checkoutProvider).errorMessage;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err ?? 'Gagal membuat pemesanan.'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+      return;
+    }
+
+    if (booking.status == BookingStatus.berhasil) {
+      context.go('/pembayaran-berhasil/${booking.id}');
     } else {
-      // Tampilkan error
-      final error = ref.read(checkoutProvider).errorMessage;
-      if (error != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(error),
-            backgroundColor: Theme.of(context).colorScheme.error,
-          ),
-        );
-        ref.read(checkoutProvider.notifier).clearError();
-      }
+      context.push('/checkout/${booking.id}');
     }
   }
 
-  Future<void> _confirmClearCart(BuildContext context) async {
+  Future<void> _confirmClearCart() async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Kosongkan Keranjang'),
+        title: const Text('Kosongkan Keranjang?'),
         content: const Text(
-          'Semua tiket yang dipilih akan dihapus dari keranjang. Lanjutkan?',
+          'Semua tiket yang ada di keranjang akan dihapus.',
         ),
         actions: [
           TextButton(
@@ -180,234 +80,198 @@ class _CartPageState extends ConsumerState<CartPage> {
             child: const Text('Batal'),
           ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Kosongkan'),
+            child: const Text('Hapus Semua'),
           ),
         ],
       ),
     );
-
     if (confirmed == true) {
       ref.read(cartProvider.notifier).clearCart();
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// Dialog form data pemesan
-// ---------------------------------------------------------------------------
-
-class _OrdererDialog extends StatelessWidget {
-  const _OrdererDialog({
-    required this.formKey,
-    required this.namaController,
-    required this.emailController,
-    required this.teleponController,
-  });
-
-  final GlobalKey<FormState> formKey;
-  final TextEditingController namaController;
-  final TextEditingController emailController;
-  final TextEditingController teleponController;
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Data Pemesan'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Masukkan data pemesan untuk melanjutkan checkout.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: namaController,
-                decoration: const InputDecoration(
-                  labelText: 'Nama Lengkap',
-                  hintText: 'Masukkan nama lengkap',
-                  prefixIcon: Icon(Icons.person_outline),
-                ),
-                textCapitalization: TextCapitalization.words,
-                textInputAction: TextInputAction.next,
-                validator: Validators.validateFullName,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: emailController,
-                decoration: const InputDecoration(
-                  labelText: 'Email',
-                  hintText: 'contoh@email.com',
-                  prefixIcon: Icon(Icons.email_outlined),
-                ),
-                keyboardType: TextInputType.emailAddress,
-                textInputAction: TextInputAction.next,
-                validator: Validators.validateEmail,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: teleponController,
-                decoration: const InputDecoration(
-                  labelText: 'Nomor Telepon',
-                  hintText: '08xxxxxxxxxx',
-                  prefixIcon: Icon(Icons.phone_outlined),
-                ),
-                keyboardType: TextInputType.phone,
-                textInputAction: TextInputAction.done,
-                validator: Validators.validatePhone,
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Batal'),
-        ),
-        ElevatedButton(
-          onPressed: () {
-            if (formKey.currentState!.validate()) {
-              Navigator.of(context).pop(true);
-            }
-          },
-          child: const Text('Lanjutkan'),
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Empty cart view
-// ---------------------------------------------------------------------------
-
-class _EmptyCartView extends StatelessWidget {
-  const _EmptyCartView({required this.onJelajahiAcara});
-
-  final VoidCallback onJelajahiAcara;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.shopping_cart_outlined,
-              size: 80,
-              color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Keranjang Anda kosong.',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Temukan acara menarik dan tambahkan tiket.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            Semantics(
-              label: 'Jelajahi Acara',
-              button: true,
-              child: ElevatedButton.icon(
-                onPressed: onJelajahiAcara,
-                icon: const Icon(Icons.explore_outlined),
-                label: const Text('Jelajahi Acara'),
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(200, 48),
-                  textStyle: const TextStyle(
-                    fontFamily: 'Poppins',
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Cart item list
-// ---------------------------------------------------------------------------
-
-class _CartItemList extends StatelessWidget {
-  const _CartItemList({
-    required this.items,
-    required this.onUpdateQuantity,
-    required this.onRemoveItem,
-  });
-
-  final List<CartItem> items;
-  final void Function(String eventId, String ticketTypeId, int qty)
-      onUpdateQuantity;
-  final void Function(String eventId, String ticketTypeId) onRemoveItem;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return _CartItemCard(
-          item: item,
-          onUpdateQuantity: (qty) =>
-              onUpdateQuantity(item.eventId, item.ticketTypeId, qty),
-          onRemove: () => onRemoveItem(item.eventId, item.ticketTypeId),
+    ref.listen<CartState>(cartProvider, (prev, next) {
+      if (next.errorMessage != null &&
+          next.errorMessage != prev?.errorMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next.errorMessage!)),
         );
-      },
+        ref.read(cartProvider.notifier).clearError();
+      }
+    });
+
+    final cartState = ref.watch(cartProvider);
+    final checkoutLoading =
+        ref.watch(checkoutProvider.select((s) => s.isLoading));
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+
+    final subtotal = cartState.totalPrice;
+    final serviceFee = CheckoutNotifier.hitungBiayaLayanan(subtotal);
+    final grandTotal = subtotal + serviceFee;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Keranjang Belanja'),
+        actions: [
+          if (!cartState.isEmpty)
+            TextButton.icon(
+              onPressed: checkoutLoading ? null : _confirmClearCart,
+              icon: Icon(Icons.delete_outline_rounded, color: c.danger),
+              label: Text('Kosongkan', style: TextStyle(color: c.danger)),
+            ),
+        ],
+      ),
+      body: cartState.isEmpty
+          ? AppEmptyState(
+              icon: Icons.shopping_cart_outlined,
+              title: 'Keranjang Anda masih kosong',
+              subtitle:
+                  'Pilih tiket acara favorit Anda terlebih dahulu sebelum checkout.',
+              actionLabel: 'Jelajahi Acara',
+              onAction: () => context.go(AppRoutes.cari),
+            )
+          : ResponsiveCenter(
+              maxWidth: 760,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+                children: [
+                  ...cartState.items.map(
+                    (item) => Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _CartItemCard(
+                        item: item,
+                        onUpdateQty: (qty) => ref
+                            .read(cartProvider.notifier)
+                            .updateQuantity(
+                              item.eventId,
+                              item.ticketTypeId,
+                              qty,
+                            ),
+                        onRemove: () => ref
+                            .read(cartProvider.notifier)
+                            .removeItem(item.eventId, item.ticketTypeId),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Ringkasan Biaya',
+                            style: theme.textTheme.titleLarge,
+                          ),
+                          const Divider(height: 20),
+                          _PriceRow(
+                            label:
+                                'Subtotal (${cartState.totalQuantity} tiket)',
+                            value: AppFormatters.formatCurrencyOrFree(subtotal),
+                          ),
+                          const SizedBox(height: 8),
+                          _PriceRow(
+                            label: 'Biaya Layanan (2,5%)',
+                            value: serviceFee == 0
+                                ? 'Gratis'
+                                : AppFormatters.formatCurrency(serviceFee),
+                          ),
+                          const Divider(height: 20),
+                          _PriceRow(
+                            label: 'Total Estimasi',
+                            value:
+                                AppFormatters.formatCurrencyOrFree(grandTotal),
+                            bold: true,
+                            valueColor: cs.primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+      bottomNavigationBar: cartState.isEmpty
+          ? null
+          : StickyBottomBar(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Total Pembayaran',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        Text(
+                          AppFormatters.formatCurrencyOrFree(grandTotal),
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            color: cs.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ElevatedButton.icon(
+                    onPressed: checkoutLoading ? null : _openOrdererSheet,
+                    icon: checkoutLoading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.arrow_forward_rounded),
+                    label: Text(
+                      checkoutLoading ? 'Memproses...' : 'Lanjut Checkout',
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// Cart item card
-// ---------------------------------------------------------------------------
 
 class _CartItemCard extends StatelessWidget {
+  final CartItem item;
+  final ValueChanged<int> onUpdateQty;
+  final VoidCallback onRemove;
+
   const _CartItemCard({
     required this.item,
-    required this.onUpdateQuantity,
+    required this.onUpdateQty,
     required this.onRemove,
   });
 
-  final CartItem item;
-  final void Function(int qty) onUpdateQuantity;
-  final VoidCallback onRemove;
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+    final hasSeats = item.seatNumbers != null && item.seatNumbers!.isNotEmpty;
 
     return Card(
+      margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Nama acara + tombol hapus
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -417,110 +281,77 @@ class _CartItemCard extends StatelessWidget {
                     children: [
                       Text(
                         item.eventName,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: theme.textTheme.titleMedium,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
                       Text(
-                        item.ticketTypeName,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        '${AppFormatters.formatShortDate(item.eventDate)} • ${item.eventLocation}',
+                        style: theme.textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
-                Semantics(
-                  label: 'Hapus ${item.ticketTypeName} dari keranjang',
-                  button: true,
-                  child: IconButton(
-                    onPressed: onRemove,
-                    icon: const Icon(Icons.delete_outline),
-                    color: theme.colorScheme.error,
-                    iconSize: 20,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 32,
-                    ),
-                  ),
+                IconButton(
+                  tooltip: 'Hapus item',
+                  onPressed: onRemove,
+                  icon: Icon(Icons.delete_outline_rounded, color: c.danger),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-
-            // Lokasi acara
+            const Divider(height: 16),
             Row(
               children: [
-                Icon(
-                  Icons.location_on_outlined,
-                  size: 14,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    item.eventLocation,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // Harga per tiket + quantity selector + subtotal
-            Row(
-              children: [
-                // Harga per tiket
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Harga per tiket',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                        item.ticketTypeName,
+                        style: theme.textTheme.labelLarge,
                       ),
+                      const SizedBox(height: 2),
                       Text(
-                        CartPage.formatPrice(item.price),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                        '${AppFormatters.formatCurrencyOrFree(item.price)} / tiket',
+                        style: theme.textTheme.bodySmall,
                       ),
+                      if (hasSeats) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: item.seatNumbers!
+                              .map(
+                                (seat) => Chip(
+                                  label: Text('Kursi $seat'),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-
-                // Quantity selector
-                _CartQuantitySelector(
-                  quantity: item.quantity,
-                  onDecrement: () => onUpdateQuantity(item.quantity - 1),
-                  onIncrement: () => onUpdateQuantity(item.quantity + 1),
-                  ticketName: item.ticketTypeName,
-                ),
+                if (hasSeats)
+                  Text(
+                    '${item.quantity} kursi',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: cs.primary,
+                    ),
+                  )
+                else
+                  QuantityStepper(
+                    value: item.quantity,
+                    min: 1,
+                    max: kMaxTicketsPerBooking,
+                    itemLabel: item.ticketTypeName,
+                    onChanged: onUpdateQty,
+                  ),
               ],
-            ),
-            const SizedBox(height: 8),
-
-            // Subtotal
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                'Subtotal: ${CartPage.formatPrice(item.subtotal)}',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: theme.colorScheme.primary,
-                ),
-              ),
             ),
           ],
         ),
@@ -529,77 +360,39 @@ class _CartItemCard extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Cart quantity selector
-// ---------------------------------------------------------------------------
+class _PriceRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final bool bold;
+  final Color? valueColor;
 
-class _CartQuantitySelector extends StatelessWidget {
-  const _CartQuantitySelector({
-    required this.quantity,
-    required this.onDecrement,
-    required this.onIncrement,
-    required this.ticketName,
+  const _PriceRow({
+    required this.label,
+    required this.value,
+    this.bold = false,
+    this.valueColor,
   });
-
-  final int quantity;
-  final VoidCallback onDecrement;
-  final VoidCallback onIncrement;
-  final String ticketName;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
     return Row(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Semantics(
-          label: 'Kurangi jumlah $ticketName',
-          button: true,
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: OutlinedButton(
-              onPressed: quantity > 1 ? onDecrement : null,
-              style: OutlinedButton.styleFrom(
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(32, 32),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(6),
+        Text(
+          label,
+          style: bold
+              ? theme.textTheme.titleMedium
+              : theme.textTheme.bodyMedium?.copyWith(
+                  color: context.appColors.mutedText,
                 ),
-              ),
-              child: const Icon(Icons.remove, size: 16),
-            ),
-          ),
         ),
-        SizedBox(
-          width: 36,
-          child: Center(
-            child: Text(
-              '$quantity',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ),
-        Semantics(
-          label: 'Tambah jumlah $ticketName',
-          button: true,
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: ElevatedButton(
-              onPressed: quantity < kMaxTicketsPerBooking ? onIncrement : null,
-              style: ElevatedButton.styleFrom(
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(32, 32),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(6),
-                ),
-              ),
-              child: const Icon(Icons.add, size: 16),
-            ),
+        Text(
+          value,
+          style: (bold ? theme.textTheme.titleLarge : theme.textTheme.bodyMedium)
+              ?.copyWith(
+            fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+            color: valueColor,
           ),
         ),
       ],
@@ -607,96 +400,139 @@ class _CartQuantitySelector extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Cart bottom bar
-// ---------------------------------------------------------------------------
+class _OrdererInfo {
+  final String name;
+  final String email;
+  final String phone;
 
-class _CartBottomBar extends StatelessWidget {
-  const _CartBottomBar({
-    required this.totalPrice,
-    required this.onLanjutPembayaran,
-    this.isLoading = false,
+  const _OrdererInfo({
+    required this.name,
+    required this.email,
+    required this.phone,
+  });
+}
+
+class _OrdererBottomSheet extends StatefulWidget {
+  final String initialName;
+  final String initialEmail;
+  final String initialPhone;
+
+  const _OrdererBottomSheet({
+    required this.initialName,
+    required this.initialEmail,
+    required this.initialPhone,
   });
 
-  final double totalPrice;
-  final VoidCallback onLanjutPembayaran;
-  final bool isLoading;
+  @override
+  State<_OrdererBottomSheet> createState() => _OrdererBottomSheetState();
+}
+
+class _OrdererBottomSheetState extends State<_OrdererBottomSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameController;
+  late final TextEditingController _emailController;
+  late final TextEditingController _phoneController;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.initialName);
+    _emailController = TextEditingController(text: widget.initialEmail);
+    _phoneController = TextEditingController(text: widget.initialPhone);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _emailController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    Navigator.of(context).pop(
+      _OrdererInfo(
+        name: _nameController.text.trim(),
+        email: _emailController.text.trim(),
+        phone: _phoneController.text.trim(),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        12 + MediaQuery.of(context).padding.bottom,
-      ),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 12,
-            offset: const Offset(0, -4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          // Total harga
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Total Pembayaran',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: context.appColors.subtleBorder,
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  CartPage.formatPrice(totalPrice),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-
-          // Tombol lanjut ke pembayaran
-          Semantics(
-            label: 'Lanjut ke Pembayaran',
-            button: true,
-            child: ElevatedButton(
-              onPressed: isLoading ? null : onLanjutPembayaran,
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(160, 48),
-                textStyle: const TextStyle(
-                  fontFamily: 'Poppins',
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
                 ),
               ),
-              child: isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Text('Lanjut ke Pembayaran'),
-            ),
+              const SizedBox(height: 14),
+              Text('Data Pemesan Tiket', style: theme.textTheme.headlineSmall),
+              const SizedBox(height: 4),
+              Text(
+                'E-tiket dan kode QR akan diterbitkan atas nama pemesan berikut.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _nameController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Nama Lengkap',
+                  prefixIcon: Icon(Icons.person_outline_rounded),
+                ),
+                validator: Validators.validateFullName,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(
+                  labelText: 'Email',
+                  prefixIcon: Icon(Icons.email_outlined),
+                ),
+                validator: Validators.validateEmail,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Nomor Telepon',
+                  hintText: '08xxxxxxxxxx',
+                  prefixIcon: Icon(Icons.phone_outlined),
+                ),
+                validator: Validators.validatePhone,
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: _submit,
+                  child: const Text('Konfirmasi & Buat Pesanan'),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

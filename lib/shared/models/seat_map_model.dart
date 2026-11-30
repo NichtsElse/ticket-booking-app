@@ -1,14 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
 import 'enums.dart';
 
 /// Model data untuk kursi individual dalam peta kursi.
 class SeatModel {
-  /// Format: A1, A2, B1, dll
   final String seatNumber;
-
-  /// ID jenis tiket yang berlaku untuk kursi ini
   final String ticketTypeId;
-
   final SeatStatus status;
 
   const SeatModel({
@@ -17,17 +15,16 @@ class SeatModel {
     required this.status,
   });
 
-  /// Membuat [SeatModel] dari Map.
   factory SeatModel.fromMap(Map<String, dynamic> data) {
     return SeatModel(
-      seatNumber: data['seatNumber'] as String,
-      ticketTypeId: data['ticketTypeId'] as String,
+      seatNumber: (data['seatNumber'] as String?) ?? '',
+      ticketTypeId: (data['ticketTypeId'] as String?) ?? '',
       status: SeatStatusExtension.fromString(
-          data['status'] as String? ?? 'tersedia'),
+        (data['status'] as String?) ?? 'tersedia',
+      ),
     );
   }
 
-  /// Mengonversi model ke Map.
   Map<String, dynamic> toMap() {
     return {
       'seatNumber': seatNumber,
@@ -36,7 +33,6 @@ class SeatModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
   SeatModel copyWith({
     String? seatNumber,
     String? ticketTypeId,
@@ -54,10 +50,12 @@ class SeatModel {
       identical(this, other) ||
       other is SeatModel &&
           runtimeType == other.runtimeType &&
-          seatNumber == other.seatNumber;
+          seatNumber == other.seatNumber &&
+          ticketTypeId == other.ticketTypeId &&
+          status == other.status;
 
   @override
-  int get hashCode => seatNumber.hashCode;
+  int get hashCode => Object.hash(seatNumber, ticketTypeId, status);
 
   @override
   String toString() =>
@@ -68,14 +66,8 @@ class SeatModel {
 /// Koleksi Firestore: `seat_maps/{eventId}`
 class SeatMapModel {
   final String eventId;
-
-  /// Jumlah baris kursi
   final int rows;
-
-  /// Jumlah kolom kursi
   final int columns;
-
-  /// Daftar semua kursi dalam peta
   final List<SeatModel> seats;
 
   const SeatMapModel({
@@ -85,43 +77,39 @@ class SeatMapModel {
     required this.seats,
   });
 
-  /// Jumlah kursi yang tersedia
   int get availableCount =>
       seats.where((s) => s.status == SeatStatus.tersedia).length;
 
-  /// Jumlah kursi yang sudah terisi
   int get occupiedCount =>
       seats.where((s) => s.status == SeatStatus.terisi).length;
 
-  /// Jumlah kursi yang sedang dipilih (sementara)
   int get selectedCount =>
       seats.where((s) => s.status == SeatStatus.dipilih).length;
 
-  /// Mencari kursi berdasarkan nomor kursi
   SeatModel? findSeat(String seatNumber) {
-    try {
-      return seats.firstWhere((s) => s.seatNumber == seatNumber);
-    } catch (_) {
-      return null;
+    for (final s in seats) {
+      if (s.seatNumber == seatNumber) return s;
     }
+    return null;
   }
 
-  /// Membuat [SeatMapModel] dari dokumen Firestore.
   factory SeatMapModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
-    final seatsData = (data['seats'] as List<dynamic>?) ?? [];
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return SeatMapModel.fromMap(data, eventId: doc.id);
+  }
 
+  factory SeatMapModel.fromMap(Map<String, dynamic> data, {String? eventId}) {
+    final seatsData = (data['seats'] as List<dynamic>?) ?? [];
     return SeatMapModel(
-      eventId: doc.id,
-      rows: data['rows'] as int,
-      columns: data['columns'] as int,
+      eventId: eventId ?? (data['eventId'] as String? ?? ''),
+      rows: (data['rows'] as num?)?.toInt() ?? 0,
+      columns: (data['columns'] as num?)?.toInt() ?? 0,
       seats: seatsData
-          .map((e) => SeatModel.fromMap(e as Map<String, dynamic>))
+          .map((e) => SeatModel.fromMap(Map<String, dynamic>.from(e as Map)))
           .toList(),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'rows': rows,
@@ -130,7 +118,15 @@ class SeatMapModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'eventId': eventId,
+      'rows': rows,
+      'columns': columns,
+      'seats': seats.map((s) => s.toMap()).toList(),
+    };
+  }
+
   SeatMapModel copyWith({
     String? eventId,
     int? rows,
@@ -150,10 +146,14 @@ class SeatMapModel {
       identical(this, other) ||
       other is SeatMapModel &&
           runtimeType == other.runtimeType &&
-          eventId == other.eventId;
+          eventId == other.eventId &&
+          rows == other.rows &&
+          columns == other.columns &&
+          listEquals(seats, other.seats);
 
   @override
-  int get hashCode => eventId.hashCode;
+  int get hashCode =>
+      Object.hash(eventId, rows, columns, Object.hashAll(seats));
 
   @override
   String toString() =>

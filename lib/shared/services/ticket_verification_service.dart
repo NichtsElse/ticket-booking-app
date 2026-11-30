@@ -1,84 +1,109 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/config/backend_mode_provider.dart';
 import '../models/enums.dart';
+import '../models/event_model.dart';
 import '../models/ticket_model.dart';
 import '../models/verification_log_model.dart';
+import 'local_demo_store.dart';
 
-/// Hasil verifikasi tiket setelah memindai QR Code.
 sealed class VerificationResult {
   const VerificationResult();
 }
 
-/// Tiket valid dan belum digunakan — izinkan masuk.
 class TicketValid extends VerificationResult {
   final TicketModel ticket;
   const TicketValid(this.ticket);
 }
 
-/// Tiket sudah pernah digunakan sebelumnya.
 class TicketAlreadyUsed extends VerificationResult {
   final TicketModel ticket;
   const TicketAlreadyUsed(this.ticket);
 }
 
-/// Kode tiket tidak dikenali di Firestore.
+class TicketCancelled extends VerificationResult {
+  final TicketModel ticket;
+  const TicketCancelled(this.ticket);
+}
+
 class TicketNotFound extends VerificationResult {
   const TicketNotFound();
 }
 
-/// Terjadi error saat memverifikasi tiket.
 class VerificationError extends VerificationResult {
   final String message;
   const VerificationError(this.message);
 }
 
-/// Service untuk memverifikasi tiket di pintu masuk.
-///
-/// Menggunakan Firestore Transaction untuk mencegah race condition saat
-/// beberapa pemindai memverifikasi tiket yang sama secara bersamaan.
-///
-/// Requirements: 10.2, 10.3, 10.4, 10.5, 10.6
+/// Service untuk memverifikasi keabsahan tiket saat pemindaian QR atau input manual.
 class TicketVerificationService {
-  final FirebaseFirestore _firestore;
+  final FirebaseFirestore? _firestore;
+  final LocalDemoStore? _demoStore;
   final Uuid _uuid;
 
   TicketVerificationService({
     FirebaseFirestore? firestore,
+    LocalDemoStore? demoStore,
     Uuid? uuid,
-  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+  })  : _firestore = demoStore == null
+            ? (firestore ?? FirebaseFirestore.instance)
+            : null,
+        _demoStore = demoStore,
         _uuid = uuid ?? const Uuid();
 
-  /// Memverifikasi tiket berdasarkan [ticketCode] yang dipindai dari QR Code.
-  ///
-  /// - Jika tiket `aktif`: update status ke `sudah_digunakan`, catat log, kembalikan [TicketValid].
-  /// - Jika tiket `sudahDigunakan`: catat log, kembalikan [TicketAlreadyUsed].
-  /// - Jika tiket tidak ditemukan: catat log, kembalikan [TicketNotFound].
-  ///
-  /// [scannerId] adalah UID penyelenggara yang melakukan pemindaian.
   Future<VerificationResult> verifyTicket({
     required String ticketCode,
     required String scannerId,
+    bool isAdminScanner = false,
   }) async {
-    final ticketRef = _firestore.collection('tickets').doc(ticketCode);
+    final cleaned = ticketCode.trim();
+    // Cegah error Firestore path invalid apabila QR berisi URL atau string kosong
+    if (cleaned.isEmpty || cleaned.contains('/')) {
+      return const TicketNotFound();
+    }
+
+    if (_demoStore != null) {
+      return _verifyInDemoStore(
+        ticketCode: cleaned,
+        scannerId: scannerId,
+        isAdminScanner: isAdminScanner,
+      );
+    }
+
+    final firestore = _firestore!;
+    final ticketRef = firestore.collection('tickets').doc(cleaned);
     final now = DateTime.now();
 
     try {
       VerificationResult result = const TicketNotFound();
 
-      await _firestore.runTransaction((transaction) async {
+      await firestore.runTransaction((transaction) async {
         final ticketSnap = await transaction.get(ticketRef);
-
         if (!ticketSnap.exists) {
-          // Tiket tidak ditemukan — tidak ada yang perlu di-update
           result = const TicketNotFound();
           return;
         }
 
         final ticket = TicketModel.fromFirestore(ticketSnap);
 
+        // Pastikan penyelenggara hanya memverifikasi tiket acaranya sendiri
+        if (!isAdminScanner) {
+          final eventSnap = await transaction
+              .get(firestore.collection('events').doc(ticket.eventId));
+          if (eventSnap.exists) {
+            final event = EventModel.fromFirestore(eventSnap);
+            if (event.organizerId != scannerId) {
+              result = const VerificationError(
+                'Tiket ini milik acara penyelenggara lain.',
+              );
+              return;
+            }
+          }
+        }
+
         if (ticket.status == TicketStatus.aktif) {
-          // Tiket valid — update status ke sudahDigunakan
           transaction.update(ticketRef, {
             'status': TicketStatus.sudahDigunakan.value,
             'usedAt': Timestamp.fromDate(now),
@@ -92,14 +117,12 @@ class TicketVerificationService {
         } else if (ticket.status == TicketStatus.sudahDigunakan) {
           result = TicketAlreadyUsed(ticket);
         } else {
-          // Status dibatalkan — perlakukan sebagai tidak valid
-          result = const TicketNotFound();
+          result = TicketCancelled(ticket);
         }
       });
 
-      // Catat log verifikasi setelah transaksi selesai
       await _writeVerificationLog(
-        ticketCode: ticketCode,
+        ticketCode: cleaned,
         scannerId: scannerId,
         result: result,
         verifiedAt: now,
@@ -108,19 +131,59 @@ class TicketVerificationService {
       return result;
     } catch (e) {
       return VerificationError(
-        'Terjadi kesalahan saat memverifikasi tiket: ${e.toString()}',
+        'Terjadi kesalahan saat memverifikasi tiket: $e',
       );
     }
   }
 
-  /// Menulis log verifikasi ke koleksi `verification_logs` di Firestore.
-  Future<void> _writeVerificationLog({
+  VerificationResult _verifyInDemoStore({
+    required String ticketCode,
+    required String scannerId,
+    required bool isAdminScanner,
+  }) {
+    final store = _demoStore!;
+    final now = DateTime.now();
+    final ticket = store.getTicket(ticketCode);
+
+    VerificationResult result;
+    if (ticket == null) {
+      result = const TicketNotFound();
+    } else {
+      final event = store.getEvent(ticket.eventId);
+      if (!isAdminScanner && event != null && event.organizerId != scannerId) {
+        result = const VerificationError(
+          'Tiket ini milik acara penyelenggara lain.',
+        );
+      } else if (ticket.status == TicketStatus.aktif) {
+        final updated = ticket.copyWith(
+          status: TicketStatus.sudahDigunakan,
+          usedAt: now,
+        );
+        store.upsertTicket(updated);
+        result = TicketValid(updated);
+      } else if (ticket.status == TicketStatus.sudahDigunakan) {
+        result = TicketAlreadyUsed(ticket);
+      } else {
+        result = TicketCancelled(ticket);
+      }
+    }
+
+    final log = _buildLog(
+      ticketCode: ticketCode,
+      scannerId: scannerId,
+      result: result,
+      verifiedAt: now,
+    );
+    store.addVerificationLog(log);
+    return result;
+  }
+
+  VerificationLogModel _buildLog({
     required String ticketCode,
     required String scannerId,
     required VerificationResult result,
     required DateTime verifiedAt,
-  }) async {
-    final logId = _uuid.v4();
+  }) {
     String eventId = '';
     bool isValid = false;
     String resultCode = 'tidak_valid';
@@ -132,18 +195,17 @@ class TicketVerificationService {
         resultCode = 'valid';
       case TicketAlreadyUsed(:final ticket):
         eventId = ticket.eventId;
-        isValid = false;
         resultCode = 'sudah_digunakan';
+      case TicketCancelled(:final ticket):
+        eventId = ticket.eventId;
+        resultCode = 'dibatalkan';
       case TicketNotFound():
-        isValid = false;
-        resultCode = 'tidak_valid';
       case VerificationError():
-        isValid = false;
         resultCode = 'tidak_valid';
     }
 
-    final log = VerificationLogModel(
-      id: logId,
+    return VerificationLogModel(
+      id: _uuid.v4(),
       ticketCode: ticketCode,
       eventId: eventId,
       scannerId: scannerId,
@@ -151,14 +213,36 @@ class TicketVerificationService {
       result: resultCode,
       verifiedAt: verifiedAt,
     );
+  }
+
+  Future<void> _writeVerificationLog({
+    required String ticketCode,
+    required String scannerId,
+    required VerificationResult result,
+    required DateTime verifiedAt,
+  }) async {
+    final log = _buildLog(
+      ticketCode: ticketCode,
+      scannerId: scannerId,
+      result: result,
+      verifiedAt: verifiedAt,
+    );
 
     try {
-      await _firestore
+      await _firestore!
           .collection('verification_logs')
-          .doc(logId)
+          .doc(log.id)
           .set(log.toFirestore());
     } catch (_) {
       // Log gagal tidak boleh mengganggu alur verifikasi utama
     }
   }
 }
+
+final ticketVerificationServiceProvider =
+    Provider<TicketVerificationService>((ref) {
+  final isDemo = ref.watch(isDemoModeProvider);
+  return isDemo
+      ? TicketVerificationService(demoStore: LocalDemoStore.instance)
+      : TicketVerificationService();
+});

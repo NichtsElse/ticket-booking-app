@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'firestore_parse_utils.dart';
+
 /// Model data untuk notifikasi pengguna.
 /// Koleksi Firestore: `notifications/{notificationId}`
 class NotificationModel {
@@ -7,19 +9,10 @@ class NotificationModel {
   final String userId;
   final String title;
   final String body;
-
-  /// Tipe notifikasi: booking_success | event_reminder | event_cancelled | event_updated
   final String type;
-
-  /// Rute deep link saat notifikasi diklik (opsional)
   final String? targetRoute;
-
-  /// bookingId atau eventId yang terkait (opsional)
   final String? targetId;
-
-  /// Apakah notifikasi sudah dibaca
   final bool isRead;
-
   final DateTime createdAt;
 
   const NotificationModel({
@@ -34,23 +27,25 @@ class NotificationModel {
     required this.createdAt,
   });
 
-  /// Membuat [NotificationModel] dari dokumen Firestore.
   factory NotificationModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return NotificationModel.fromMap(data, id: doc.id);
+  }
+
+  factory NotificationModel.fromMap(Map<String, dynamic> data, {String? id}) {
     return NotificationModel(
-      id: doc.id,
-      userId: data['userId'] as String,
-      title: data['title'] as String,
-      body: data['body'] as String,
-      type: data['type'] as String,
+      id: id ?? (data['id'] as String? ?? ''),
+      userId: (data['userId'] as String?) ?? '',
+      title: (data['title'] as String?) ?? '',
+      body: (data['body'] as String?) ?? '',
+      type: (data['type'] as String?) ?? 'booking_success',
       targetRoute: data['targetRoute'] as String?,
       targetId: data['targetId'] as String?,
       isRead: (data['isRead'] as bool?) ?? false,
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
+      createdAt: parseDateTime(data['createdAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'userId': userId,
@@ -64,7 +59,20 @@ class NotificationModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'userId': userId,
+      'title': title,
+      'body': body,
+      'type': type,
+      'targetRoute': targetRoute,
+      'targetId': targetId,
+      'isRead': isRead,
+      'createdAt': createdAt.toIso8601String(),
+    };
+  }
+
   NotificationModel copyWith({
     String? id,
     String? userId,
@@ -84,8 +92,7 @@ class NotificationModel {
       title: title ?? this.title,
       body: body ?? this.body,
       type: type ?? this.type,
-      targetRoute:
-          clearTargetRoute ? null : (targetRoute ?? this.targetRoute),
+      targetRoute: clearTargetRoute ? null : (targetRoute ?? this.targetRoute),
       targetId: clearTargetId ? null : (targetId ?? this.targetId),
       isRead: isRead ?? this.isRead,
       createdAt: createdAt ?? this.createdAt,
@@ -97,10 +104,28 @@ class NotificationModel {
       identical(this, other) ||
       other is NotificationModel &&
           runtimeType == other.runtimeType &&
-          id == other.id;
+          id == other.id &&
+          userId == other.userId &&
+          title == other.title &&
+          body == other.body &&
+          type == other.type &&
+          targetRoute == other.targetRoute &&
+          targetId == other.targetId &&
+          isRead == other.isRead &&
+          createdAt == other.createdAt;
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hash(
+        id,
+        userId,
+        title,
+        body,
+        type,
+        targetRoute,
+        targetId,
+        isRead,
+        createdAt,
+      );
 
   @override
   String toString() =>

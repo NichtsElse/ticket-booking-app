@@ -1,21 +1,31 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/exceptions/app_exception.dart';
 import '../../../shared/models/booking_model.dart';
 import '../../../shared/models/enums.dart';
+import '../../../shared/models/event_model.dart';
+import '../../../shared/models/seat_map_model.dart';
+import '../../../shared/models/ticket_model.dart';
+import '../../../shared/services/ticket_cache_service.dart';
 import '../domain/booking_repository.dart';
 
-/// Implementasi [BookingRepository] menggunakan Cloud Firestore.
+/// Implementasi [BookingRepository] menggunakan Cloud Firestore (Spark Free Tier).
 ///
-/// Menggunakan Firestore Transaction untuk operasi pembuatan pemesanan
-/// guna mencegah overselling (race condition pada stok tiket).
-///
-/// Koleksi Firestore: `bookings/{bookingId}`
+/// Seluruh transaksi stok (`reserved` / `sold`), kursi, dan penerbitan tiket
+/// dijalankan secara atomik tanpa memerlukan Cloud Functions berbayar.
 class FirestoreBookingRepository implements BookingRepository {
   final FirebaseFirestore _firestore;
+  final TicketCacheService _cacheService;
+  final Uuid _uuid;
 
-  FirestoreBookingRepository({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  FirestoreBookingRepository({
+    FirebaseFirestore? firestore,
+    TicketCacheService? cacheService,
+    Uuid? uuid,
+  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+        _cacheService = cacheService ?? TicketCacheService(),
+        _uuid = uuid ?? const Uuid();
 
   @override
   Future<BookingModel> createBooking(BookingModel booking) async {
@@ -23,94 +33,175 @@ class FirestoreBookingRepository implements BookingRepository {
       late BookingModel createdBooking;
 
       await _firestore.runTransaction((transaction) async {
-        // Referensi dokumen jenis tiket
-        final ticketTypeRef = _firestore
-            .collection('events')
-            .doc(booking.eventId)
-            .collection('ticketTypes')
-            .doc(booking.ticketTypeId);
-
-        // Baca data stok tiket dalam transaksi
-        final ticketTypeSnap = await transaction.get(ticketTypeRef);
-
-        if (!ticketTypeSnap.exists) {
-          throw const TicketUnavailableException(
-              'Jenis tiket tidak ditemukan.');
+        final eventRef = _firestore.collection('events').doc(booking.eventId);
+        final eventSnap = await transaction.get(eventRef);
+        if (!eventSnap.exists) {
+          throw const TicketUnavailableException('Acara tidak ditemukan.');
         }
 
-        final data = ticketTypeSnap.data()!;
-        final quota = data['quota'] as int;
-        final sold = (data['sold'] as int?) ?? 0;
-        final reserved = (data['reserved'] as int?) ?? 0;
-        final available = quota - sold - reserved;
-
-        // Periksa ketersediaan stok
-        if (available < booking.quantity) {
-          throw TicketUnavailableException(
-            'Tiket tidak tersedia dalam jumlah yang diminta. '
-            'Tersisa: $available tiket.',
+        final event = EventModel.fromFirestore(eventSnap);
+        if (event.status == EventStatus.dibatalkan ||
+            event.status == EventStatus.selesai) {
+          throw const TicketUnavailableException(
+            'Pemesanan tidak tersedia untuk acara ini.',
           );
         }
 
-        // Kunci stok tiket sementara (increment reserved)
-        transaction.update(ticketTypeRef, {
-          'reserved': FieldValue.increment(booking.quantity),
-        });
+        final ttIndex =
+            event.ticketTypes.indexWhere((t) => t.id == booking.ticketTypeId);
+        if (ttIndex < 0) {
+          throw const TicketUnavailableException('Jenis tiket tidak ditemukan.');
+        }
 
-        // Buat dokumen pemesanan baru
-        final bookingRef = _firestore.collection('bookings').doc();
+        final ticketType = event.ticketTypes[ttIndex];
+        if (ticketType.available < booking.quantity) {
+          throw TicketUnavailableException(
+            'Tiket tidak tersedia dalam jumlah yang diminta. '
+            'Tersisa: ${ticketType.available} tiket.',
+          );
+        }
+
+        // Validasi & kunci kursi jika ada
+        SeatMapModel? updatedSeatMap;
+        DocumentReference<Map<String, dynamic>>? seatMapRef;
+        if (booking.seatNumbers != null && booking.seatNumbers!.isNotEmpty) {
+          seatMapRef = _firestore.collection('seat_maps').doc(event.id);
+          final seatSnap = await transaction.get(seatMapRef);
+          if (seatSnap.exists) {
+            final seatMap = SeatMapModel.fromFirestore(seatSnap);
+            final requested = booking.seatNumbers!.toSet();
+            for (final code in requested) {
+              final s = seatMap.findSeat(code);
+              if (s == null || s.status == SeatStatus.terisi) {
+                throw TicketUnavailableException(
+                  'Kursi $code sudah tidak tersedia. Silakan pilih kursi lain.',
+                );
+              }
+            }
+            updatedSeatMap = seatMap.copyWith(
+              seats: seatMap.seats.map((s) {
+                if (requested.contains(s.seatNumber)) {
+                  return s.copyWith(status: SeatStatus.terisi);
+                }
+                return s;
+              }).toList(),
+            );
+          }
+        }
+
         final now = DateTime.now();
-        final expiresAt = now.add(const Duration(minutes: 15));
+        final isFree = booking.totalAmount <= 0;
+        final bookingRef = _firestore.collection('bookings').doc();
+        final ticketCodes = isFree
+            ? List.generate(booking.quantity, (_) => _uuid.v4())
+            : const <String>[];
 
-        final bookingWithId = booking.copyWith(
-          id: bookingRef.id,
-          createdAt: now,
-          expiresAt: expiresAt,
+        final updatedTypes = [...event.ticketTypes];
+        updatedTypes[ttIndex] = ticketType.copyWith(
+          sold: isFree ? ticketType.sold + booking.quantity : ticketType.sold,
+          reserved: isFree
+              ? ticketType.reserved
+              : ticketType.reserved + booking.quantity,
         );
 
-        transaction.set(bookingRef, bookingWithId.toFirestore());
-        createdBooking = bookingWithId;
+        transaction.update(eventRef, {
+          'ticketTypes': updatedTypes.map((t) => t.toMap()).toList(),
+          'updatedAt': Timestamp.fromDate(now),
+        });
+
+        if (updatedSeatMap != null && seatMapRef != null) {
+          transaction.update(seatMapRef, updatedSeatMap.toFirestore());
+        }
+
+        final eventLocation = '${event.location}, ${event.city}';
+        final bookingToSave = booking.copyWith(
+          id: bookingRef.id,
+          eventDate: booking.eventDate ?? event.startDate,
+          eventLocation: booking.eventLocation ?? eventLocation,
+          eventBannerUrl: booking.eventBannerUrl ?? event.bannerUrl,
+          status:
+              isFree ? BookingStatus.berhasil : BookingStatus.menungguPembayaran,
+          ticketCodes: ticketCodes,
+          paymentMethod: isFree ? 'Tiket Gratis' : booking.paymentMethod,
+          createdAt: now,
+          expiresAt: isFree ? null : now.add(const Duration(minutes: 15)),
+          paidAt: isFree ? now : null,
+          clearExpiresAt: isFree,
+        );
+
+        transaction.set(bookingRef, bookingToSave.toFirestore());
+
+        if (isFree) {
+          for (var i = 0; i < ticketCodes.length; i++) {
+            final seat = (bookingToSave.seatNumbers != null &&
+                    i < bookingToSave.seatNumbers!.length)
+                ? bookingToSave.seatNumbers![i]
+                : null;
+            final ticket = TicketModel(
+              code: ticketCodes[i],
+              bookingId: bookingToSave.id,
+              userId: bookingToSave.userId,
+              eventId: bookingToSave.eventId,
+              eventName: bookingToSave.eventName,
+              eventDate: event.startDate,
+              eventLocation: eventLocation,
+              ticketTypeName: bookingToSave.ticketTypeName,
+              seatNumber: seat,
+              status: TicketStatus.aktif,
+              issuedAt: now,
+            );
+            transaction.set(
+              _firestore.collection('tickets').doc(ticket.code),
+              ticket.toFirestore(),
+            );
+          }
+        }
+
+        createdBooking = bookingToSave;
       });
+
+      if (createdBooking.status == BookingStatus.berhasil) {
+        await _cacheService.saveTicket(createdBooking);
+      }
 
       return createdBooking;
     } on FirebaseException catch (e) {
-      throw ServerException(
-          e.message ?? 'Gagal membuat pemesanan.');
+      throw ServerException(e.message ?? 'Gagal membuat pemesanan.');
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat membuat pemesanan.');
+    } catch (_) {
+      throw const ServerException('Terjadi kesalahan saat membuat pemesanan.');
     }
   }
 
   @override
   Future<void> updateBookingStatus(
-      String bookingId, BookingStatus status) async {
+    String bookingId,
+    BookingStatus status,
+  ) async {
     try {
-      final Map<String, dynamic> updates = {
+      final now = DateTime.now();
+      final updates = <String, dynamic>{
         'status': status.value,
-        'updatedAt': Timestamp.fromDate(DateTime.now()),
+        'updatedAt': Timestamp.fromDate(now),
       };
-
-      // Tambahkan timestamp sesuai status
       if (status == BookingStatus.berhasil) {
-        updates['paidAt'] = Timestamp.fromDate(DateTime.now());
+        updates['paidAt'] = Timestamp.fromDate(now);
       } else if (status == BookingStatus.dibatalkan ||
           status == BookingStatus.kadaluarsa) {
-        updates['cancelledAt'] = Timestamp.fromDate(DateTime.now());
+        updates['cancelledAt'] = Timestamp.fromDate(now);
       }
 
-      await _firestore
-          .collection('bookings')
-          .doc(bookingId)
-          .update(updates);
+      await _firestore.collection('bookings').doc(bookingId).update(updates);
     } on FirebaseException catch (e) {
       throw ServerException(
-          e.message ?? 'Gagal memperbarui status pemesanan.');
+        e.message ?? 'Gagal memperbarui status pemesanan.',
+      );
     } catch (e) {
       if (e is AppException) rethrow;
-      throw ServerException(
-          'Terjadi kesalahan saat memperbarui status pemesanan.');
+      throw const ServerException(
+        'Terjadi kesalahan saat memperbarui status pemesanan.',
+      );
     }
   }
 
@@ -124,18 +215,71 @@ class FirestoreBookingRepository implements BookingRepository {
 
       final bookings = snapshot.docs
           .map((doc) => BookingModel.fromFirestore(doc))
-          .toList();
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-      // Sort di client untuk menghindari kebutuhan composite index Firestore
-      bookings.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      // Lazy auto-expiration untuk booking yang sudah lewat 15 menit
+      for (var i = 0; i < bookings.length; i++) {
+        final b = bookings[i];
+        if (b.status == BookingStatus.menungguPembayaran && b.isExpired) {
+          await _expireBookingIfNeeded(b.id);
+          bookings[i] = b.copyWith(
+            status: BookingStatus.kadaluarsa,
+            cancelledAt: DateTime.now(),
+          );
+        } else if (b.status == BookingStatus.berhasil) {
+          await _cacheService.saveTicket(b);
+        }
+      }
+
       return bookings;
     } on FirebaseException catch (e) {
       throw ServerException(
-          e.message ?? 'Gagal mengambil riwayat pemesanan.');
+        e.message ?? 'Gagal mengambil riwayat pemesanan.',
+      );
     } catch (e) {
       if (e is AppException) rethrow;
-      throw ServerException(
-          'Terjadi kesalahan saat mengambil riwayat pemesanan.');
+      throw const ServerException(
+        'Terjadi kesalahan saat mengambil riwayat pemesanan.',
+      );
+    }
+  }
+
+  @override
+  Future<List<BookingModel>> getEventBookings(String eventId) async {
+    try {
+      final snapshot = await _firestore
+          .collection('bookings')
+          .where('eventId', isEqualTo: eventId)
+          .get();
+
+      final list = snapshot.docs
+          .map((doc) => BookingModel.fromFirestore(doc))
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
+    } on FirebaseException catch (e) {
+      throw ServerException(e.message ?? 'Gagal mengambil data pemesanan acara.');
+    } catch (e) {
+      if (e is AppException) rethrow;
+      throw const ServerException(
+        'Terjadi kesalahan saat mengambil data pemesanan acara.',
+      );
+    }
+  }
+
+  @override
+  Future<List<TicketModel>> getBookingTickets(String bookingId) async {
+    try {
+      final snapshot = await _firestore
+          .collection('tickets')
+          .where('bookingId', isEqualTo: bookingId)
+          .get();
+      return snapshot.docs.map((d) => TicketModel.fromFirestore(d)).toList();
+    } on FirebaseException catch (e) {
+      throw ServerException(e.message ?? 'Gagal mengambil tiket pemesanan.');
+    } catch (_) {
+      throw const ServerException('Terjadi kesalahan saat mengambil tiket.');
     }
   }
 
@@ -145,136 +289,287 @@ class FirestoreBookingRepository implements BookingRepository {
         .collection('bookings')
         .doc(bookingId)
         .snapshots()
-        .map((doc) {
+        .asyncMap((doc) async {
       if (!doc.exists) {
         throw const ServerException('Pemesanan tidak ditemukan.');
       }
-      return BookingModel.fromFirestore(doc);
+      final booking = BookingModel.fromFirestore(doc);
+      if (booking.status == BookingStatus.menungguPembayaran &&
+          booking.isExpired) {
+        await _expireBookingIfNeeded(booking.id);
+        return booking.copyWith(
+          status: BookingStatus.kadaluarsa,
+          cancelledAt: DateTime.now(),
+        );
+      }
+      if (booking.status == BookingStatus.berhasil) {
+        await _cacheService.saveTicket(booking);
+      }
+      return booking;
     }).handleError((Object error) {
       if (error is FirebaseException) {
         throw ServerException(
-            error.message ?? 'Gagal memantau data pemesanan.');
+          error.message ?? 'Gagal memantau data pemesanan.',
+        );
       }
       if (error is AppException) throw error;
-      throw ServerException(
-          'Terjadi kesalahan saat memantau data pemesanan.');
+      throw const ServerException(
+        'Terjadi kesalahan saat memantau data pemesanan.',
+      );
     });
+  }
+
+  Future<void> _expireBookingIfNeeded(String bookingId) async {
+    try {
+      await _releaseBookingStock(
+        bookingId: bookingId,
+        targetStatus: BookingStatus.kadaluarsa,
+      );
+    } catch (_) {
+      // Abaikan jika sudah diproses oleh sesi lain
+    }
   }
 
   @override
   Future<void> cancelBooking(String bookingId) async {
     try {
-      await _firestore.runTransaction((transaction) async {
-        final bookingRef =
-            _firestore.collection('bookings').doc(bookingId);
-        final bookingSnap = await transaction.get(bookingRef);
-
-        if (!bookingSnap.exists) {
-          throw const BookingCancellationException(
-              'Pemesanan tidak ditemukan.');
-        }
-
-        final data = bookingSnap.data()!;
-        final currentStatus = data['status'] as String;
-
-        // Hanya pemesanan dengan status tertentu yang dapat dibatalkan
-        if (currentStatus != BookingStatus.berhasil.value &&
-            currentStatus != BookingStatus.menungguPembayaran.value) {
-          throw BookingCancellationException(
-            'Pemesanan dengan status "$currentStatus" tidak dapat dibatalkan.',
-          );
-        }
-
-        final eventId = data['eventId'] as String;
-        final ticketTypeId = data['ticketTypeId'] as String;
-        final quantity = data['quantity'] as int;
-        final now = DateTime.now();
-
-        // Perbarui status pemesanan
-        transaction.update(bookingRef, {
-          'status': BookingStatus.dibatalkan.value,
-          'cancelledAt': Timestamp.fromDate(now),
-          'updatedAt': Timestamp.fromDate(now),
-        });
-
-        // Lepas kunci stok tiket
-        final ticketTypeRef = _firestore
-            .collection('events')
-            .doc(eventId)
-            .collection('ticketTypes')
-            .doc(ticketTypeId);
-
-        if (currentStatus == BookingStatus.menungguPembayaran.value) {
-          // Kurangi reserved jika masih menunggu pembayaran
-          transaction.update(ticketTypeRef, {
-            'reserved': FieldValue.increment(-quantity),
-          });
-        } else if (currentStatus == BookingStatus.berhasil.value) {
-          // Kurangi sold dan kembalikan ke kuota jika sudah berhasil
-          transaction.update(ticketTypeRef, {
-            'sold': FieldValue.increment(-quantity),
-          });
-        }
-      });
+      await _releaseBookingStock(
+        bookingId: bookingId,
+        targetStatus: BookingStatus.dibatalkan,
+      );
+      await _cacheService.deleteTicket(bookingId);
     } on FirebaseException catch (e) {
       throw ServerException(e.message ?? 'Gagal membatalkan pemesanan.');
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException(
-          'Terjadi kesalahan saat membatalkan pemesanan.');
+    } catch (_) {
+      throw const ServerException(
+        'Terjadi kesalahan saat membatalkan pemesanan.',
+      );
     }
   }
 
+  Future<void> _releaseBookingStock({
+    required String bookingId,
+    required BookingStatus targetStatus,
+  }) async {
+    await _firestore.runTransaction((transaction) async {
+      final bookingRef = _firestore.collection('bookings').doc(bookingId);
+      final bookingSnap = await transaction.get(bookingRef);
+      if (!bookingSnap.exists) {
+        throw const BookingCancellationException('Pemesanan tidak ditemukan.');
+      }
+
+      final booking = BookingModel.fromFirestore(bookingSnap);
+      if (targetStatus == BookingStatus.kadaluarsa &&
+          booking.status != BookingStatus.menungguPembayaran) {
+        return;
+      }
+      if (booking.status != BookingStatus.berhasil &&
+          booking.status != BookingStatus.menungguPembayaran) {
+        throw BookingCancellationException(
+          'Pemesanan dengan status "${booking.status.value}" tidak dapat dibatalkan.',
+        );
+      }
+
+      final eventRef = _firestore.collection('events').doc(booking.eventId);
+      final eventSnap = await transaction.get(eventRef);
+
+      SeatMapModel? updatedSeatMap;
+      DocumentReference<Map<String, dynamic>>? seatMapRef;
+      if (booking.seatNumbers != null && booking.seatNumbers!.isNotEmpty) {
+        seatMapRef = _firestore.collection('seat_maps').doc(booking.eventId);
+        final seatSnap = await transaction.get(seatMapRef);
+        if (seatSnap.exists) {
+          final seatMap = SeatMapModel.fromFirestore(seatSnap);
+          final toRelease = booking.seatNumbers!.toSet();
+          updatedSeatMap = seatMap.copyWith(
+            seats: seatMap.seats.map((s) {
+              if (toRelease.contains(s.seatNumber)) {
+                return s.copyWith(status: SeatStatus.tersedia);
+              }
+              return s;
+            }).toList(),
+          );
+        }
+      }
+
+      final now = DateTime.now();
+
+      if (eventSnap.exists) {
+        final event = EventModel.fromFirestore(eventSnap);
+        final updatedTypes = event.ticketTypes.map((tt) {
+          if (tt.id != booking.ticketTypeId) return tt;
+          if (booking.status == BookingStatus.menungguPembayaran) {
+            return tt.copyWith(
+              reserved: (tt.reserved - booking.quantity).clamp(0, tt.quota),
+            );
+          } else {
+            return tt.copyWith(
+              sold: (tt.sold - booking.quantity).clamp(0, tt.quota),
+            );
+          }
+        }).toList();
+        transaction.update(eventRef, {
+          'ticketTypes': updatedTypes.map((t) => t.toMap()).toList(),
+          'updatedAt': Timestamp.fromDate(now),
+        });
+      }
+
+      if (updatedSeatMap != null && seatMapRef != null) {
+        transaction.update(seatMapRef, updatedSeatMap.toFirestore());
+      }
+
+      for (final code in booking.ticketCodes) {
+        transaction.update(_firestore.collection('tickets').doc(code), {
+          'status': TicketStatus.dibatalkan.value,
+        });
+      }
+
+      transaction.update(bookingRef, {
+        'status': targetStatus.value,
+        'cancelledAt': Timestamp.fromDate(now),
+        'updatedAt': Timestamp.fromDate(now),
+      });
+    });
+  }
+
   @override
-  Future<void> confirmDemoPayment(String bookingId) async {
+  Future<BookingModel> confirmPayment(
+    String bookingId, {
+    String paymentMethod = 'QRIS',
+  }) async {
     try {
+      late BookingModel updatedBooking;
+
       await _firestore.runTransaction((transaction) async {
         final bookingRef = _firestore.collection('bookings').doc(bookingId);
         final bookingSnap = await transaction.get(bookingRef);
-
         if (!bookingSnap.exists) {
           throw const ServerException('Pemesanan tidak ditemukan.');
         }
 
-        final data = bookingSnap.data()!;
-        final eventId = data['eventId'] as String;
-        final ticketTypeId = data['ticketTypeId'] as String;
-        final quantity = data['quantity'] as int;
+        final booking = BookingModel.fromFirestore(bookingSnap);
+        if (booking.status == BookingStatus.berhasil) {
+          updatedBooking = booking;
+          return;
+        }
+        if (booking.status == BookingStatus.kadaluarsa || booking.isExpired) {
+          throw const BookingExpiredException();
+        }
+        if (booking.status != BookingStatus.menungguPembayaran) {
+          throw const BookingCancellationException(
+            'Pemesanan tidak dalam status menunggu pembayaran.',
+          );
+        }
+
+        final eventRef = _firestore.collection('events').doc(booking.eventId);
+        final eventSnap = await transaction.get(eventRef);
+        final event = eventSnap.exists ? EventModel.fromFirestore(eventSnap) : null;
+
         final now = DateTime.now();
+        final ticketCodes = List.generate(booking.quantity, (_) => _uuid.v4());
+        final eventDate = booking.eventDate ?? event?.startDate ?? now;
+        final eventLocation = booking.eventLocation ??
+            (event != null ? '${event.location}, ${event.city}' : '');
 
-        // Generate kode tiket
-        final ticketCodes = List.generate(
-          quantity,
-          (i) => 'DEMO-${bookingId.substring(0, 8).toUpperCase()}-${(i + 1).toString().padLeft(2, '0')}',
-        );
+        if (event != null) {
+          final updatedTypes = event.ticketTypes.map((tt) {
+            if (tt.id != booking.ticketTypeId) return tt;
+            return tt.copyWith(
+              reserved: (tt.reserved - booking.quantity).clamp(0, tt.quota),
+              sold: tt.sold + booking.quantity,
+            );
+          }).toList();
+          transaction.update(eventRef, {
+            'ticketTypes': updatedTypes.map((t) => t.toMap()).toList(),
+            'updatedAt': Timestamp.fromDate(now),
+          });
+        }
 
-        // Update booking jadi berhasil
         transaction.update(bookingRef, {
           'status': BookingStatus.berhasil.value,
           'paidAt': Timestamp.fromDate(now),
           'ticketCodes': ticketCodes,
+          'paymentMethod': paymentMethod,
+          'eventDate': Timestamp.fromDate(eventDate),
+          'eventLocation': eventLocation,
           'updatedAt': Timestamp.fromDate(now),
         });
 
-        // Pindahkan reserved → sold di ticketType
-        final ticketTypeRef = _firestore
-            .collection('events')
-            .doc(eventId)
-            .collection('ticketTypes')
-            .doc(ticketTypeId);
+        for (var i = 0; i < ticketCodes.length; i++) {
+          final seat = (booking.seatNumbers != null &&
+                  i < booking.seatNumbers!.length)
+              ? booking.seatNumbers![i]
+              : null;
+          final ticket = TicketModel(
+            code: ticketCodes[i],
+            bookingId: booking.id,
+            userId: booking.userId,
+            eventId: booking.eventId,
+            eventName: booking.eventName,
+            eventDate: eventDate,
+            eventLocation: eventLocation,
+            ticketTypeName: booking.ticketTypeName,
+            seatNumber: seat,
+            status: TicketStatus.aktif,
+            issuedAt: now,
+          );
+          transaction.set(
+            _firestore.collection('tickets').doc(ticket.code),
+            ticket.toFirestore(),
+          );
+        }
 
-        transaction.update(ticketTypeRef, {
-          'reserved': FieldValue.increment(-quantity),
-          'sold': FieldValue.increment(quantity),
+        final paymentRef = _firestore.collection('payments').doc();
+        transaction.set(paymentRef, {
+          'bookingId': booking.id,
+          'userId': booking.userId,
+          'amount': booking.totalAmount,
+          'method': paymentMethod,
+          'midtransOrderId': 'FREE-${booking.id.toUpperCase()}',
+          'status': 'settlement',
+          'createdAt': Timestamp.fromDate(now),
+          'settledAt': Timestamp.fromDate(now),
         });
+
+        final notifRef = _firestore.collection('notifications').doc();
+        transaction.set(notifRef, {
+          'userId': booking.userId,
+          'title': 'Pembayaran Berhasil!',
+          'body':
+              '${booking.quantity} tiket ${booking.ticketTypeName} untuk ${booking.eventName} sudah siap.',
+          'type': 'booking_success',
+          'targetRoute': '/tiket/${booking.id}',
+          'targetId': booking.id,
+          'isRead': false,
+          'createdAt': Timestamp.fromDate(now),
+        });
+
+        updatedBooking = booking.copyWith(
+          status: BookingStatus.berhasil,
+          paidAt: now,
+          ticketCodes: ticketCodes,
+          paymentMethod: paymentMethod,
+          eventDate: eventDate,
+          eventLocation: eventLocation,
+        );
       });
+
+      await _cacheService.saveTicket(updatedBooking);
+      return updatedBooking;
     } on FirebaseException catch (e) {
       throw ServerException(e.message ?? 'Gagal mengkonfirmasi pembayaran.');
     } on AppException {
       rethrow;
-    } catch (e) {
-      throw ServerException('Terjadi kesalahan saat mengkonfirmasi pembayaran.');
+    } catch (_) {
+      throw const ServerException(
+        'Terjadi kesalahan saat mengkonfirmasi pembayaran.',
+      );
     }
   }
+
+  @override
+  Future<void> confirmDemoPayment(String bookingId) =>
+      confirmPayment(bookingId, paymentMethod: 'QRIS');
 }

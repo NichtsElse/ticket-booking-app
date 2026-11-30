@@ -1,12 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'enums.dart';
+import 'firestore_parse_utils.dart';
 
 /// Model data untuk tiket yang sudah diterbitkan.
 /// Koleksi Firestore: `tickets/{ticketCode}`
 class TicketModel {
-  /// UUID v4 — sama dengan Kode_Tiket
   final String code;
-
   final String bookingId;
   final String userId;
   final String eventId;
@@ -14,14 +14,9 @@ class TicketModel {
   final DateTime eventDate;
   final String eventLocation;
   final String ticketTypeName;
-
-  /// Nomor kursi; null jika acara tidak memiliki peta kursi
   final String? seatNumber;
-
   final TicketStatus status;
   final DateTime issuedAt;
-
-  /// Waktu tiket digunakan; null jika belum digunakan
   final DateTime? usedAt;
 
   const TicketModel({
@@ -39,29 +34,30 @@ class TicketModel {
     this.usedAt,
   });
 
-  /// Membuat [TicketModel] dari dokumen Firestore.
   factory TicketModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return TicketModel.fromMap(data, code: doc.id);
+  }
+
+  factory TicketModel.fromMap(Map<String, dynamic> data, {String? code}) {
     return TicketModel(
-      code: doc.id,
-      bookingId: data['bookingId'] as String,
-      userId: data['userId'] as String,
-      eventId: data['eventId'] as String,
-      eventName: data['eventName'] as String,
-      eventDate: (data['eventDate'] as Timestamp).toDate(),
-      eventLocation: data['eventLocation'] as String,
-      ticketTypeName: data['ticketTypeName'] as String,
+      code: code ?? (data['code'] as String? ?? ''),
+      bookingId: (data['bookingId'] as String?) ?? '',
+      userId: (data['userId'] as String?) ?? '',
+      eventId: (data['eventId'] as String?) ?? '',
+      eventName: (data['eventName'] as String?) ?? '',
+      eventDate: parseDateTime(data['eventDate']),
+      eventLocation: (data['eventLocation'] as String?) ?? '',
+      ticketTypeName: (data['ticketTypeName'] as String?) ?? '',
       seatNumber: data['seatNumber'] as String?,
       status: TicketStatusExtension.fromString(
-          data['status'] as String? ?? 'aktif'),
-      issuedAt: (data['issuedAt'] as Timestamp).toDate(),
-      usedAt: data['usedAt'] != null
-          ? (data['usedAt'] as Timestamp).toDate()
-          : null,
+        (data['status'] as String?) ?? 'aktif',
+      ),
+      issuedAt: parseDateTime(data['issuedAt']),
+      usedAt: parseNullableDateTime(data['usedAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'bookingId': bookingId,
@@ -78,7 +74,23 @@ class TicketModel {
     };
   }
 
-  /// Membuat salinan model dengan nilai yang diperbarui.
+  Map<String, dynamic> toMap() {
+    return {
+      'code': code,
+      'bookingId': bookingId,
+      'userId': userId,
+      'eventId': eventId,
+      'eventName': eventName,
+      'eventDate': eventDate.toIso8601String(),
+      'eventLocation': eventLocation,
+      'ticketTypeName': ticketTypeName,
+      'seatNumber': seatNumber,
+      'status': status.value,
+      'issuedAt': issuedAt.toIso8601String(),
+      'usedAt': usedAt?.toIso8601String(),
+    };
+  }
+
   TicketModel copyWith({
     String? code,
     String? bookingId,
@@ -104,8 +116,7 @@ class TicketModel {
       eventDate: eventDate ?? this.eventDate,
       eventLocation: eventLocation ?? this.eventLocation,
       ticketTypeName: ticketTypeName ?? this.ticketTypeName,
-      seatNumber:
-          clearSeatNumber ? null : (seatNumber ?? this.seatNumber),
+      seatNumber: clearSeatNumber ? null : (seatNumber ?? this.seatNumber),
       status: status ?? this.status,
       issuedAt: issuedAt ?? this.issuedAt,
       usedAt: clearUsedAt ? null : (usedAt ?? this.usedAt),
@@ -117,10 +128,34 @@ class TicketModel {
       identical(this, other) ||
       other is TicketModel &&
           runtimeType == other.runtimeType &&
-          code == other.code;
+          code == other.code &&
+          bookingId == other.bookingId &&
+          userId == other.userId &&
+          eventId == other.eventId &&
+          eventName == other.eventName &&
+          eventDate == other.eventDate &&
+          eventLocation == other.eventLocation &&
+          ticketTypeName == other.ticketTypeName &&
+          seatNumber == other.seatNumber &&
+          status == other.status &&
+          issuedAt == other.issuedAt &&
+          usedAt == other.usedAt;
 
   @override
-  int get hashCode => code.hashCode;
+  int get hashCode => Object.hash(
+        code,
+        bookingId,
+        userId,
+        eventId,
+        eventName,
+        eventDate,
+        eventLocation,
+        ticketTypeName,
+        seatNumber,
+        status,
+        issuedAt,
+        usedAt,
+      );
 
   @override
   String toString() =>

@@ -1,38 +1,34 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/exceptions/app_exception.dart';
 import '../../../features/auth/domain/auth_provider.dart';
 import '../../../shared/models/booking_model.dart';
 import '../../../shared/models/enums.dart';
-import '../domain/cart_provider.dart';
 import 'booking_provider.dart';
+import 'cart_item.dart';
+import 'cart_provider.dart';
 
-// ---------------------------------------------------------------------------
-// Checkout state
-// ---------------------------------------------------------------------------
+export 'booking_provider.dart' show watchBookingProvider;
 
 /// State untuk proses checkout.
-///
-/// Requirements: 5.5, 5.6, 5.7, 5.8
 class CheckoutState {
-  /// Apakah sedang memproses pembuatan booking.
   final bool isLoading;
-
-  /// Pesan error, null jika tidak ada.
   final String? errorMessage;
-
-  /// Booking yang berhasil dibuat (setelah konfirmasi checkout).
   final BookingModel? createdBooking;
+  final List<BookingModel> createdBookings;
 
   const CheckoutState({
     this.isLoading = false,
     this.errorMessage,
     this.createdBooking,
+    this.createdBookings = const [],
   });
 
   CheckoutState copyWith({
     bool? isLoading,
     String? errorMessage,
     BookingModel? createdBooking,
+    List<BookingModel>? createdBookings,
     bool clearError = false,
     bool clearBooking = false,
   }) {
@@ -41,30 +37,22 @@ class CheckoutState {
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       createdBooking:
           clearBooking ? null : (createdBooking ?? this.createdBooking),
+      createdBookings:
+          clearBooking ? const [] : (createdBookings ?? this.createdBookings),
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Checkout notifier
-// ---------------------------------------------------------------------------
-
-/// StateNotifier yang mengelola alur checkout:
-/// - Membuat dokumen booking di Firestore (dengan Firestore Transaction)
-/// - Mengunci stok tiket sementara (increment `reserved`)
-/// - Menyimpan timestamp kadaluarsa 15 menit
-/// - Mengosongkan keranjang setelah booking berhasil dibuat
-///
-/// Requirements: 5.5, 5.6, 5.7, 5.8
+/// StateNotifier yang mengelola alur checkout untuk satu maupun banyak item keranjang.
 class CheckoutNotifier extends StateNotifier<CheckoutState> {
   final Ref _ref;
 
   CheckoutNotifier(this._ref) : super(const CheckoutState());
 
-  /// Menghitung biaya layanan dari subtotal.
-  ///
-  /// Biaya layanan = 2.5% dari subtotal, minimum Rp 2.500, maksimum Rp 50.000.
+  /// Biaya layanan = 2.5% dari subtotal (min Rp 2.500, maks Rp 50.000).
+  /// Tiket gratis (`subtotal <= 0`) tidak dikenakan biaya layanan (`Rp 0`).
   static double hitungBiayaLayanan(double subtotal) {
+    if (subtotal <= 0) return 0.0;
     const double persentase = 0.025;
     const double minimum = 2500.0;
     const double maksimum = 50000.0;
@@ -72,14 +60,6 @@ class CheckoutNotifier extends StateNotifier<CheckoutState> {
     return fee.clamp(minimum, maksimum);
   }
 
-  /// Memulai proses checkout dari item keranjang.
-  ///
-  /// Membuat satu booking per item keranjang (saat ini hanya mendukung
-  /// satu item — item pertama dalam keranjang).
-  ///
-  /// Mengembalikan [BookingModel] yang berhasil dibuat, atau null jika gagal.
-  ///
-  /// Requirements: 5.5, 5.6, 5.7
   Future<BookingModel?> buatBooking({
     required String ordererName,
     required String ordererEmail,
@@ -88,7 +68,6 @@ class CheckoutNotifier extends StateNotifier<CheckoutState> {
     state = state.copyWith(isLoading: true, clearError: true);
 
     try {
-      // Ambil user yang sedang login
       final authState = _ref.read(authStateProvider);
       final user = authState.valueOrNull;
       if (user == null) {
@@ -99,7 +78,6 @@ class CheckoutNotifier extends StateNotifier<CheckoutState> {
         return null;
       }
 
-      // Ambil item keranjang
       final cartState = _ref.read(cartProvider);
       if (cartState.isEmpty) {
         state = state.copyWith(
@@ -109,90 +87,82 @@ class CheckoutNotifier extends StateNotifier<CheckoutState> {
         return null;
       }
 
-      // Gunakan item pertama (satu booking per checkout)
-      final item = cartState.items.first;
-      final subtotal = item.subtotal;
-      final serviceFee = hitungBiayaLayanan(subtotal);
-      final totalAmount = subtotal + serviceFee;
-
-      final now = DateTime.now();
-      final expiresAt = now.add(const Duration(minutes: 15));
-
-      // Buat model booking (id akan diisi oleh repository)
-      final booking = BookingModel(
-        id: '',
-        userId: user.id,
-        eventId: item.eventId,
-        eventName: item.eventName,
-        ticketTypeId: item.ticketTypeId,
-        ticketTypeName: item.ticketTypeName,
-        quantity: item.quantity,
-        pricePerTicket: item.price,
-        serviceFee: serviceFee,
-        totalAmount: totalAmount,
-        status: BookingStatus.menungguPembayaran,
-        ordererName: ordererName,
-        ordererEmail: ordererEmail,
-        ordererPhone: ordererPhone,
-        createdAt: now,
-        expiresAt: expiresAt,
-      );
-
-      // Simpan ke Firestore (transaction: increment reserved + create booking)
+      final items = List<CartItem>.from(cartState.items);
       final repository = _ref.read(bookingRepositoryProvider);
-      final createdBooking = await repository.createBooking(booking);
+      final cartNotifier = _ref.read(cartProvider.notifier);
+      final createdList = <BookingModel>[];
 
-      // Kosongkan keranjang setelah booking berhasil
-      _ref.read(cartProvider.notifier).clearCart();
+      for (final item in items) {
+        final subtotal = item.subtotal;
+        final serviceFee = hitungBiayaLayanan(subtotal);
+        final totalAmount = subtotal + serviceFee;
+        final now = DateTime.now();
+
+        final booking = BookingModel(
+          id: '',
+          userId: user.id,
+          eventId: item.eventId,
+          eventName: item.eventName,
+          eventDate: item.eventDate,
+          eventLocation: item.eventLocation,
+          eventBannerUrl: item.eventBannerUrl,
+          ticketTypeId: item.ticketTypeId,
+          ticketTypeName: item.ticketTypeName,
+          quantity: item.quantity,
+          pricePerTicket: item.price,
+          serviceFee: serviceFee,
+          totalAmount: totalAmount,
+          status: totalAmount <= 0
+              ? BookingStatus.berhasil
+              : BookingStatus.menungguPembayaran,
+          seatNumbers: item.seatNumbers,
+          ordererName: ordererName.trim(),
+          ordererEmail: ordererEmail.trim(),
+          ordererPhone: ordererPhone.trim(),
+          createdAt: now,
+          expiresAt:
+              totalAmount <= 0 ? null : now.add(const Duration(minutes: 15)),
+        );
+
+        final created = await repository.createBooking(booking);
+        createdList.add(created);
+        // Hapus item yang sudah berhasil di-checkout agar item lain aman
+        cartNotifier.removeItem(item.eventId, item.ticketTypeId);
+      }
+
+      _ref.invalidate(userBookingsProvider(user.id));
+
+      final primary = createdList.firstWhere(
+        (b) => b.status == BookingStatus.menungguPembayaran,
+        orElse: () => createdList.first,
+      );
 
       state = state.copyWith(
         isLoading: false,
-        createdBooking: createdBooking,
+        createdBooking: primary,
+        createdBookings: createdList,
       );
 
-      return createdBooking;
+      return primary;
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
-        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        errorMessage: AppException.extractMessage(e),
       );
       return null;
     }
   }
 
-  /// Mereset state checkout.
   void reset() {
     state = const CheckoutState();
   }
 
-  /// Menghapus pesan error.
   void clearError() {
     state = state.copyWith(clearError: true);
   }
 }
 
-// ---------------------------------------------------------------------------
-// Providers
-// ---------------------------------------------------------------------------
-
-/// Provider untuk [CheckoutNotifier].
-///
-/// Requirements: 5.5, 5.6, 5.7, 5.8
 final checkoutProvider =
     StateNotifierProvider.autoDispose<CheckoutNotifier, CheckoutState>(
   (ref) => CheckoutNotifier(ref),
-);
-
-/// StreamProvider.family untuk memantau booking secara real-time.
-///
-/// Digunakan oleh [CheckoutPage] untuk mendapatkan update status booking
-/// dan mendeteksi kadaluarsa.
-///
-/// Requirements: 5.8
-final watchBookingProvider =
-    StreamProvider.autoDispose.family<BookingModel, String>(
-  (ref, bookingId) {
-    final repository = ref.watch(bookingRepositoryProvider);
-    return repository.watchBooking(bookingId);
-  },
 );

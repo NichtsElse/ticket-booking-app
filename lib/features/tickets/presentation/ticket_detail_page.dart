@@ -1,199 +1,92 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'package:go_router/go_router.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../../../features/booking/domain/booking_provider.dart';
-import '../../../features/events/domain/event_provider.dart';
+import '../../../core/exceptions/app_exception.dart';
+import '../../../core/router/app_router.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
 import '../../../shared/models/booking_model.dart';
 import '../../../shared/models/enums.dart';
-import '../../../shared/models/event_model.dart';
+import '../../../shared/models/ticket_model.dart';
 import '../../../shared/services/ticket_cache_service.dart';
 import '../../../shared/services/ticket_pdf_service.dart';
+import '../../../shared/widgets/app_state_views.dart';
+import '../../../shared/widgets/qr_ticket_pass_card.dart';
+import '../../../shared/widgets/responsive_center.dart';
+import '../../../shared/widgets/status_badge.dart';
+import '../../../shared/widgets/sticky_bottom_bar.dart';
+import '../../auth/domain/auth_provider.dart';
+import '../../booking/domain/booking_provider.dart';
 
-/// Halaman detail tiket — menampilkan informasi lengkap pemesanan beserta
-/// QR Code untuk setiap kode tiket.
-///
-/// Requirements: 7.1, 7.2, 7.3, 7.4, 7.5
-class TicketDetailPage extends ConsumerWidget {
-  const TicketDetailPage({super.key, required this.bookingId});
-
+/// Halaman detail pemesanan & E-Tiket QR Code dengan carousel pass,
+/// ekspor PDF lintas platform, pembatalan, dan fallback offline Hive.
+class TicketDetailPage extends ConsumerStatefulWidget {
   final String bookingId;
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final bookingAsync = ref.watch(watchBookingProvider(bookingId));
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Detail Tiket'),
-      ),
-      body: bookingAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.error_outline, size: 48, color: Colors.red),
-                const SizedBox(height: 12),
-                Text(
-                  'Gagal memuat detail tiket.',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  error.toString(),
-                  style: Theme.of(context).textTheme.bodySmall,
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-          ),
-        ),
-        data: (booking) {
-          final eventAsync = ref.watch(eventDetailProvider(booking.eventId));
-          final event = eventAsync.valueOrNull;
-          return _TicketDetailContent(booking: booking, event: event);
-        },
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Main content
-// ---------------------------------------------------------------------------
-
-class _TicketDetailContent extends ConsumerStatefulWidget {
-  const _TicketDetailContent({required this.booking, this.event});
-
-  final BookingModel booking;
-  final EventModel? event;
+  const TicketDetailPage({super.key, required this.bookingId});
 
   @override
-  ConsumerState<_TicketDetailContent> createState() =>
-      _TicketDetailContentState();
+  ConsumerState<TicketDetailPage> createState() => _TicketDetailPageState();
 }
 
-class _TicketDetailContentState extends ConsumerState<_TicketDetailContent> {
-  bool _isGeneratingPdf = false;
+class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
+  final PageController _pageController = PageController(viewportFraction: 0.94);
+  int _currentPassIndex = 0;
+  bool _isExportingPdf = false;
   bool _isCancelling = false;
 
   @override
-  void initState() {
-    super.initState();
-    _autoSaveToCache();
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
   }
 
-  /// Simpan tiket aktif ke Hive secara otomatis saat halaman dibuka.
-  /// Requirements: 7.3, 12.2
-  Future<void> _autoSaveToCache() async {
-    final booking = widget.booking;
-    if (booking.status == BookingStatus.berhasil &&
-        booking.ticketCodes.isNotEmpty) {
-      try {
-        await TicketCacheService().saveTicket(booking);
-      } catch (_) {
-        // Gagal menyimpan cache tidak boleh mengganggu tampilan
-      }
-    }
-  }
-
-  /// Membuat PDF dan mengembalikan [File], atau null jika gagal.
-  Future<File?> _buildPdf() async {
-    setState(() => _isGeneratingPdf = true);
+  Future<void> _exportPdf(BookingModel booking) async {
+    setState(() => _isExportingPdf = true);
     try {
-      return await TicketPdfService().generateTicketPdf(widget.booking);
+      final service = TicketPdfService();
+      final bytes = await service.generateTicketPdfBytes(booking);
+      final fileName = service.buildFileName(booking);
+      await Share.shareXFiles(
+        [XFile.fromData(bytes, mimeType: 'application/pdf', name: fileName)],
+        subject: 'E-Tiket ${booking.eventName}',
+        text: 'E-Tiket resmi untuk ${booking.eventName}',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengekspor PDF: $e')),
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isGeneratingPdf = false);
+      if (mounted) setState(() => _isExportingPdf = false);
     }
   }
 
-  /// Unduh tiket: buat PDF lalu buka via share sheet (simpan/buka).
-  /// Requirements: 7.4
-  Future<void> _downloadTicket() async {
-    try {
-      final file = await _buildPdf();
-      if (file == null || !mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path, mimeType: 'application/pdf')],
-        subject: 'Tiket - ${widget.booking.eventName}',
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membuat PDF: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
-  }
-
-  /// Bagikan tiket: buat PDF lalu buka dialog berbagi.
-  /// Requirements: 7.5
-  Future<void> _shareTicket() async {
-    try {
-      final file = await _buildPdf();
-      if (file == null || !mounted) return;
-      await Share.shareXFiles(
-        [XFile(file.path, mimeType: 'application/pdf')],
-        subject: 'Tiket - ${widget.booking.eventName}',
-        text:
-            'Tiket saya untuk acara ${widget.booking.eventName}. '
-            'Tunjukkan kode QR saat memasuki acara.',
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membuat PDF: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
-  }
-
-  /// Tampilkan dialog konfirmasi pembatalan, lalu batalkan pemesanan jika
-  /// pengguna mengonfirmasi.
-  ///
-  /// Menampilkan peringatan 24 jam hanya jika acara berlangsung dalam
-  /// kurang dari 24 jam ke depan (Requirements: 7.8).
-  ///
-  /// Requirements: 7.6, 7.7, 7.8
-  Future<void> _cancelBooking(BuildContext context) async {
-    final event = widget.event;
-    final now = DateTime.now();
-    final isWithin24Hours = event != null &&
-        event.startDate.difference(now).inHours < 24 &&
-        event.startDate.isAfter(now);
-
-    final String dialogContent = isWithin24Hours
-        ? 'Pembatalan kurang dari 24 jam sebelum acara tidak dapat '
-            'dikembalikan dananya.\n\n'
-            'Apakah Anda yakin ingin membatalkan pemesanan ini?'
-        : 'Apakah Anda yakin ingin membatalkan pemesanan ini?';
-
+  Future<void> _confirmCancelBooking(BookingModel booking) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Batalkan Pemesanan?'),
-        content: Text(dialogContent),
+        content: Text(
+          booking.status == BookingStatus.berhasil
+              ? 'Tiket yang sudah dibatalkan tidak lagi berlaku di pintu masuk. '
+                  'Kebijakan pengembalian dana mengikuti syarat penyelenggara (maks. H-24 jam).'
+              : 'Pesanan ini akan dibatalkan dan stok tiket akan dilepaskan.',
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Batal'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Tidak'),
           ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('Ya, Batalkan'),
           ),
         ],
@@ -204,23 +97,25 @@ class _TicketDetailContentState extends ConsumerState<_TicketDetailContent> {
 
     setState(() => _isCancelling = true);
     try {
-      final repository = ref.read(bookingRepositoryProvider);
-      await repository.cancelBooking(widget.booking.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Pemesanan berhasil dibatalkan.'),
-        ),
-      );
-      Navigator.of(context).pop();
+      await ref.read(bookingRepositoryProvider).cancelBooking(booking.id);
+      final user = ref.read(authStateProvider).valueOrNull;
+      if (user != null) {
+        ref.invalidate(userBookingsProvider(user.id));
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Pemesanan berhasil dibatalkan.')),
+        );
+      }
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.toString()),
-          backgroundColor: Colors.red,
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppException.extractMessage(e)),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isCancelling = false);
     }
@@ -228,178 +123,309 @@ class _TicketDetailContentState extends ConsumerState<_TicketDetailContent> {
 
   @override
   Widget build(BuildContext context) {
-    final booking = widget.booking;
-    final event = widget.event;
-    final theme = Theme.of(context);
-    final dateFormatter = DateFormat('dd MMMM yyyy, HH:mm', 'id_ID');
-    final currencyFormatter = NumberFormat.currency(
-      locale: 'id_ID',
-      symbol: 'Rp ',
-      decimalDigits: 0,
+    final bookingAsync = ref.watch(watchBookingProvider(widget.bookingId));
+    final ticketsAsync = ref.watch(bookingTicketsProvider(widget.bookingId));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Detail E-Tiket'),
+        leading: IconButton(
+          tooltip: 'Kembali',
+          icon: const Icon(Icons.arrow_back_rounded),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go(AppRoutes.tiketSaya);
+            }
+          },
+        ),
+      ),
+      body: bookingAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) {
+          final cached = TicketCacheService().getTicket(widget.bookingId);
+          if (cached != null) {
+            return _buildBody(context, cached, const []);
+          }
+          return AppErrorState(
+            error: err,
+            onRetry: () =>
+                ref.invalidate(watchBookingProvider(widget.bookingId)),
+          );
+        },
+        data: (booking) => _buildBody(
+          context,
+          booking,
+          ticketsAsync.valueOrNull ?? const [],
+        ),
+      ),
     );
+  }
 
-    return Stack(
+  Widget _buildBody(
+    BuildContext context,
+    BookingModel booking,
+    List<TicketModel> ticketModels,
+  ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+    final codes = booking.ticketCodes;
+    final ticketStatusByCode = {for (final t in ticketModels) t.code: t.status};
+
+    final canCancel = booking.status == BookingStatus.berhasil ||
+        booking.status == BookingStatus.menungguPembayaran;
+    final isPaid = booking.status == BookingStatus.berhasil;
+    final isPending = booking.status == BookingStatus.menungguPembayaran;
+
+    return Column(
       children: [
-        Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // ── Status badge ────────────────────────────────────
-                    Center(child: _StatusBadge(status: booking.status)),
-                    const SizedBox(height: 20),
-
-                    // ── Event info card ─────────────────────────────────
-                    _SectionCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            booking.eventName,
-                            style: theme.textTheme.headlineSmall,
-                          ),
-                          const SizedBox(height: 12),
-                          // Event date (from EventModel if available)
-                          if (event != null) ...[
-                            _DetailRow(
-                              icon: Icons.event_outlined,
-                              label: 'Tanggal Acara',
-                              value:
-                                  '${dateFormatter.format(event.startDate)} WIB',
-                            ),
-                            const SizedBox(height: 8),
-                            _DetailRow(
-                              icon: Icons.location_on_outlined,
-                              label: 'Lokasi',
-                              value: '${event.location}, ${event.city}',
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          _DetailRow(
-                            icon: Icons.confirmation_number_outlined,
-                            label: 'Jenis Tiket',
-                            value: booking.ticketTypeName,
-                          ),
-                          const SizedBox(height: 8),
-                          _DetailRow(
-                            icon: Icons.people_outline,
-                            label: 'Jumlah Tiket',
-                            value: '${booking.quantity} tiket',
-                          ),
-                          const SizedBox(height: 8),
-                          _DetailRow(
-                            icon: Icons.calendar_today_outlined,
-                            label: 'Tanggal Pemesanan',
-                            value:
-                                '${dateFormatter.format(booking.createdAt)} WIB',
-                          ),
-                          if (booking.seatNumbers != null &&
-                              booking.seatNumbers!.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            _DetailRow(
-                              icon: Icons.event_seat_outlined,
-                              label: 'Nomor Kursi',
-                              value: booking.seatNumbers!.join(', '),
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          _DetailRow(
-                            icon: Icons.person_outline,
-                            label: 'Nama Pemesan',
-                            value: booking.ordererName,
-                          ),
-                          const SizedBox(height: 8),
-                          _DetailRow(
-                            icon: Icons.attach_money,
-                            label: 'Total Pembayaran',
-                            value:
-                                currencyFormatter.format(booking.totalAmount),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // ── Ticket codes / QR section ───────────────────────
-                    if (booking.ticketCodes.isNotEmpty) ...[
-                      Text(
-                        'Kode Tiket',
-                        style: theme.textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      ...booking.ticketCodes.asMap().entries.map(
-                            (entry) => Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: _QrTicketCard(
-                                index: entry.key + 1,
-                                ticketCode: entry.value,
-                                total: booking.ticketCodes.length,
+        Expanded(
+          child: ResponsiveCenter(
+            maxWidth: 680,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+              children: [
+                // ── Event & Status Header ─────────────────────────────────
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                booking.eventName,
+                                style: theme.textTheme.headlineSmall,
                               ),
                             ),
-                          ),
-                    ],
-
-                    // ── Cancel button ───────────────────────────────────
-                    // Tampilkan hanya jika status berhasil DAN tanggal acara
-                    // belum lewat (Requirements: 7.6)
-                    if (booking.status == BookingStatus.berhasil &&
-                        (event == null ||
-                            event.startDate.isAfter(DateTime.now()))) ...[
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: _isCancelling
-                            ? null
-                            : () => _cancelBooking(context),
-                        icon: const Icon(Icons.cancel_outlined),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.red,
-                          side: const BorderSide(color: Colors.red),
+                            const SizedBox(width: 8),
+                            StatusBadge.booking(context, booking.status),
+                          ],
                         ),
-                        label: const Text('Batalkan Pemesanan'),
-                      ),
-                    ],
-
-                    const SizedBox(height: 24),
-                  ],
-                ),
-              ),
-            ),
-
-            // ── Action buttons (Unduh & Bagikan) ─────────────────────────
-            if (booking.status == BookingStatus.berhasil &&
-                booking.ticketCodes.isNotEmpty)
-              _TicketActionBar(
-                isLoading: _isGeneratingPdf,
-                onDownload: _downloadTicket,
-                onShare: _shareTicket,
-              ),
-          ],
-        ),
-
-        // ── Loading overlay saat generate PDF atau pembatalan ────────────
-        if (_isGeneratingPdf || _isCancelling)
-          Container(
-            color: Colors.black26,
-            child: Center(
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 32, vertical: 24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const CircularProgressIndicator(),
-                      const SizedBox(height: 16),
-                      Text(_isCancelling
-                          ? 'Membatalkan pemesanan...'
-                          : 'Membuat PDF tiket...'),
-                    ],
+                        if (booking.eventDate != null) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.calendar_today_rounded,
+                                size: 15,
+                                color: cs.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                AppFormatters.formatDate(booking.eventDate!),
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (booking.eventLocation != null &&
+                            booking.eventLocation!.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.location_on_outlined,
+                                size: 16,
+                                color: c.mutedText,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  booking.eventLocation!,
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
+                const SizedBox(height: 18),
+
+                // ── QR Pass Carousel ──────────────────────────────────────
+                if (isPaid && codes.isNotEmpty) ...[
+                  SizedBox(
+                    height: 430,
+                    child: PageView.builder(
+                      controller: _pageController,
+                      itemCount: codes.length,
+                      onPageChanged: (idx) =>
+                          setState(() => _currentPassIndex = idx),
+                      itemBuilder: (context, index) {
+                        final code = codes[index];
+                        final seat = (booking.seatNumbers != null &&
+                                index < booking.seatNumbers!.length)
+                            ? booking.seatNumbers![index]
+                            : null;
+                        final status =
+                            ticketStatusByCode[code] ?? TicketStatus.aktif;
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: QrTicketPassCard(
+                            ticketCode: code,
+                            eventName: booking.eventName,
+                            ticketTypeName: booking.ticketTypeName,
+                            index: index + 1,
+                            totalCount: codes.length,
+                            seatNumber: seat,
+                            status: status,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (codes.length > 1) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: List.generate(
+                        codes.length,
+                        (i) => Container(
+                          width: i == _currentPassIndex ? 20 : 8,
+                          height: 8,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(
+                            color: i == _currentPassIndex
+                                ? cs.primary
+                                : c.subtleBorder,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                ],
+
+                // ── Rincian Pembayaran & Pemesan ──────────────────────────
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Informasi Pemesanan',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const Divider(height: 20),
+                        _DetailIconRow(
+                          icon: Icons.confirmation_number_outlined,
+                          label: 'Jenis Tiket',
+                          value: '${booking.ticketTypeName} (${booking.quantity}×)',
+                        ),
+                        if (booking.seatNumbers != null &&
+                            booking.seatNumbers!.isNotEmpty)
+                          _DetailIconRow(
+                            icon: Icons.event_seat_outlined,
+                            label: 'Kursi',
+                            value: booking.seatNumbers!.join(', '),
+                          ),
+                        _DetailIconRow(
+                          icon: Icons.person_outline_rounded,
+                          label: 'Pemesan',
+                          value: booking.ordererName,
+                        ),
+                        _DetailIconRow(
+                          icon: Icons.email_outlined,
+                          label: 'Email',
+                          value: booking.ordererEmail,
+                        ),
+                        _DetailIconRow(
+                          icon: Icons.phone_outlined,
+                          label: 'Telepon',
+                          value: booking.ordererPhone,
+                        ),
+                        if (booking.paymentMethod != null)
+                          _DetailIconRow(
+                            icon: Icons.account_balance_wallet_outlined,
+                            label: 'Metode Bayar',
+                            value: booking.paymentMethod!,
+                          ),
+                        _DetailIconRow(
+                          icon: Icons.payments_outlined,
+                          label: 'Total Pembayaran',
+                          value: AppFormatters.formatCurrencyOrFree(
+                            booking.totalAmount,
+                          ),
+                          highlight: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                if (canCancel) ...[
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: c.danger,
+                        side: BorderSide(color: c.danger),
+                      ),
+                      onPressed: _isCancelling
+                          ? null
+                          : () => _confirmCancelBooking(booking),
+                      icon: _isCancelling
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: c.danger,
+                              ),
+                            )
+                          : const Icon(Icons.cancel_outlined),
+                      label: Text(
+                        _isCancelling
+                            ? 'Membatalkan...'
+                            : 'Batalkan Pemesanan',
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (isPending || (isPaid && codes.isNotEmpty))
+          StickyBottomBar(
+            child: SizedBox(
+              width: double.infinity,
+              child: isPending
+                  ? ElevatedButton.icon(
+                      onPressed: () =>
+                          context.push('/pembayaran/${booking.id}'),
+                      icon: const Icon(Icons.payment_rounded),
+                      label: const Text('Lanjutkan Pembayaran'),
+                    )
+                  : ElevatedButton.icon(
+                      onPressed:
+                          _isExportingPdf ? null : () => _exportPdf(booking),
+                      icon: _isExportingPdf
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.picture_as_pdf_outlined),
+                      label: Text(
+                        _isExportingPdf
+                            ? 'Menyiapkan PDF...'
+                            : 'Unduh / Bagikan E-Tiket PDF',
+                      ),
+                    ),
             ),
           ),
       ],
@@ -407,214 +433,51 @@ class _TicketDetailContentState extends ConsumerState<_TicketDetailContent> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Action bar: Unduh & Bagikan tiket
-// ---------------------------------------------------------------------------
-
-class _TicketActionBar extends StatelessWidget {
-  const _TicketActionBar({
-    required this.isLoading,
-    required this.onDownload,
-    required this.onShare,
-  });
-
-  final bool isLoading;
-  final VoidCallback onDownload;
-  final VoidCallback onShare;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 8,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: isLoading ? null : onDownload,
-              icon: const Icon(Icons.download_outlined),
-              label: const Text('Unduh Tiket'),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: isLoading ? null : onShare,
-              icon: const Icon(Icons.share_outlined),
-              label: const Text('Bagikan Tiket'),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// QR Code card for a single ticket code
-// ---------------------------------------------------------------------------
-
-class _QrTicketCard extends StatelessWidget {
-  const _QrTicketCard({
-    required this.index,
-    required this.ticketCode,
-    required this.total,
-  });
-
-  final int index;
-  final String ticketCode;
-  final int total;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            if (total > 1)
-              Text(
-                'Tiket $index dari $total',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-            if (total > 1) const SizedBox(height: 12),
-            QrImageView(
-              data: ticketCode,
-              version: QrVersions.auto,
-              size: 200,
-              backgroundColor: Colors.white,
-              errorCorrectionLevel: QrErrorCorrectLevel.M,
-            ),
-            const SizedBox(height: 12),
-            SelectableText(
-              ticketCode,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontFamily: 'monospace',
-                letterSpacing: 1.2,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Section card wrapper
-// ---------------------------------------------------------------------------
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: child,
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Detail row
-// ---------------------------------------------------------------------------
-
-class _DetailRow extends StatelessWidget {
-  const _DetailRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
-
+class _DetailIconRow extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
+  final bool highlight;
+
+  const _DetailIconRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 18, color: theme.colorScheme.outline),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: theme.textTheme.bodySmall,
-              ),
-              Text(
-                value,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+    final cs = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: context.appColors.mutedText),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 122,
+            child: Text(
+              label,
+              style: theme.textTheme.bodySmall,
+            ),
           ),
-        ),
-      ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Status badge
-// ---------------------------------------------------------------------------
-
-class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({required this.status});
-
-  final BookingStatus status;
-
-  @override
-  Widget build(BuildContext context) {
-    final (label, color) = switch (status) {
-      BookingStatus.berhasil => ('Aktif', const Color(0xFF057A55)),
-      BookingStatus.menungguPembayaran => ('Menunggu Pembayaran', const Color(0xFFD97706)),
-      BookingStatus.kadaluarsa => ('Kadaluarsa', const Color(0xFF6B7280)),
-      BookingStatus.dibatalkan => ('Dibatalkan', const Color(0xFFE02424)),
-      BookingStatus.gagal => ('Gagal', const Color(0xFFE02424)),
-      BookingStatus.selesai => ('Selesai', const Color(0xFF057A55)),
-    };
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontFamily: 'Poppins',
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          color: color,
-        ),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: (highlight
+                      ? theme.textTheme.titleMedium
+                      : theme.textTheme.bodyMedium)
+                  ?.copyWith(
+                fontWeight: highlight ? FontWeight.w700 : FontWeight.w600,
+                color: highlight ? cs.primary : null,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

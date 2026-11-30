@@ -1,30 +1,16 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'firestore_parse_utils.dart';
+
 /// Model data untuk log verifikasi tiket di pintu masuk.
 /// Koleksi Firestore: `verification_logs/{logId}`
-///
-/// Setiap kali penyelenggara memindai QR Code tiket, satu log dibuat
-/// terlepas dari apakah tiket valid, sudah digunakan, atau tidak dikenali.
 class VerificationLogModel {
-  /// ID dokumen Firestore (auto-generated)
   final String id;
-
-  /// Kode tiket yang dipindai (UUID v4)
   final String ticketCode;
-
-  /// ID acara yang terkait dengan tiket; kosong jika tiket tidak dikenali
   final String eventId;
-
-  /// UID penyelenggara yang melakukan pemindaian
   final String scannerId;
-
-  /// `true` jika tiket valid dan diizinkan masuk
   final bool isValid;
-
-  /// Hasil verifikasi: `valid` | `sudah_digunakan` | `tidak_valid`
   final String result;
-
-  /// Waktu verifikasi dilakukan
   final DateTime verifiedAt;
 
   const VerificationLogModel({
@@ -37,23 +23,23 @@ class VerificationLogModel {
     required this.verifiedAt,
   });
 
-  /// Membuat [VerificationLogModel] dari dokumen Firestore.
   factory VerificationLogModel.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final data = (doc.data() as Map<String, dynamic>?) ?? <String, dynamic>{};
+    return VerificationLogModel.fromMap(data, id: doc.id);
+  }
+
+  factory VerificationLogModel.fromMap(Map<String, dynamic> data, {String? id}) {
     return VerificationLogModel(
-      id: doc.id,
-      ticketCode: data['ticketCode'] as String? ?? '',
-      eventId: data['eventId'] as String? ?? '',
-      scannerId: data['scannerId'] as String? ?? '',
-      isValid: data['isValid'] as bool? ?? false,
-      result: data['result'] as String? ?? 'tidak_valid',
-      verifiedAt: data['verifiedAt'] != null
-          ? (data['verifiedAt'] as Timestamp).toDate()
-          : DateTime.now(),
+      id: id ?? (data['id'] as String? ?? ''),
+      ticketCode: (data['ticketCode'] as String?) ?? '',
+      eventId: (data['eventId'] as String?) ?? '',
+      scannerId: (data['scannerId'] as String?) ?? '',
+      isValid: (data['isValid'] as bool?) ?? false,
+      result: (data['result'] as String?) ?? 'tidak_valid',
+      verifiedAt: parseDateTime(data['verifiedAt']),
     );
   }
 
-  /// Mengonversi model ke Map untuk disimpan ke Firestore.
   Map<String, dynamic> toFirestore() {
     return {
       'ticketCode': ticketCode,
@@ -64,6 +50,42 @@ class VerificationLogModel {
       'verifiedAt': Timestamp.fromDate(verifiedAt),
     };
   }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'ticketCode': ticketCode,
+      'eventId': eventId,
+      'scannerId': scannerId,
+      'isValid': isValid,
+      'result': result,
+      'verifiedAt': verifiedAt.toIso8601String(),
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VerificationLogModel &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          ticketCode == other.ticketCode &&
+          eventId == other.eventId &&
+          scannerId == other.scannerId &&
+          isValid == other.isValid &&
+          result == other.result &&
+          verifiedAt == other.verifiedAt;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        ticketCode,
+        eventId,
+        scannerId,
+        isValid,
+        result,
+        verifiedAt,
+      );
 
   @override
   String toString() =>

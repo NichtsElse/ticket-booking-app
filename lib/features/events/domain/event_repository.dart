@@ -4,25 +4,12 @@ import '../../../shared/models/event_model.dart';
 
 /// Filter untuk pencarian dan penyaringan acara.
 class EventFilter {
-  /// Kategori acara: musik | olahraga | teater | seminar | pameran
   final String? category;
-
-  /// Batas awal rentang tanggal acara
   final DateTime? startDateFrom;
-
-  /// Batas akhir rentang tanggal acara
   final DateTime? startDateTo;
-
-  /// Harga tiket minimum
   final double? minPrice;
-
-  /// Harga tiket maksimum
   final double? maxPrice;
-
-  /// Kota penyelenggaraan acara
   final String? city;
-
-  /// Kata kunci pencarian (nama acara, penyelenggara, atau lokasi)
   final String? searchQuery;
 
   const EventFilter({
@@ -35,7 +22,6 @@ class EventFilter {
     this.searchQuery,
   });
 
-  /// Apakah filter ini kosong (tidak ada kriteria yang diterapkan)
   bool get isEmpty =>
       category == null &&
       startDateFrom == null &&
@@ -56,13 +42,16 @@ class EventFilter {
     bool clearCategory = false,
     bool clearCity = false,
     bool clearSearchQuery = false,
+    bool clearDateRange = false,
+    bool clearPriceRange = false,
   }) {
     return EventFilter(
       category: clearCategory ? null : (category ?? this.category),
-      startDateFrom: startDateFrom ?? this.startDateFrom,
-      startDateTo: startDateTo ?? this.startDateTo,
-      minPrice: minPrice ?? this.minPrice,
-      maxPrice: maxPrice ?? this.maxPrice,
+      startDateFrom:
+          clearDateRange ? null : (startDateFrom ?? this.startDateFrom),
+      startDateTo: clearDateRange ? null : (startDateTo ?? this.startDateTo),
+      minPrice: clearPriceRange ? null : (minPrice ?? this.minPrice),
+      maxPrice: clearPriceRange ? null : (maxPrice ?? this.maxPrice),
       city: clearCity ? null : (city ?? this.city),
       searchQuery:
           clearSearchQuery ? null : (searchQuery ?? this.searchQuery),
@@ -70,51 +59,69 @@ class EventFilter {
   }
 
   @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EventFilter &&
+          runtimeType == other.runtimeType &&
+          category == other.category &&
+          startDateFrom == other.startDateFrom &&
+          startDateTo == other.startDateTo &&
+          minPrice == other.minPrice &&
+          maxPrice == other.maxPrice &&
+          city == other.city &&
+          searchQuery == other.searchQuery;
+
+  @override
+  int get hashCode => Object.hash(
+        category,
+        startDateFrom,
+        startDateTo,
+        minPrice,
+        maxPrice,
+        city,
+        searchQuery,
+      );
+
+  @override
   String toString() =>
       'EventFilter(category: $category, city: $city, query: $searchQuery)';
 }
 
+/// Hasil satu halaman kueri acara beserta metadata cursor.
+class EventPageResult {
+  final List<EventModel> events;
+  final DocumentSnapshot? lastRawDocument;
+  final bool hasMore;
+
+  const EventPageResult({
+    required this.events,
+    this.lastRawDocument,
+    required this.hasMore,
+  });
+}
+
 /// Interface abstrak untuk operasi data acara.
-///
-/// Implementasi konkret: [FirestoreEventRepository]
 abstract class EventRepository {
-  /// Mengambil daftar acara dengan filter dan pagination opsional.
-  ///
-  /// [filter] — kriteria penyaringan acara.
-  /// [startAfter] — dokumen terakhir dari halaman sebelumnya (untuk pagination).
   Future<List<EventModel>> getEvents({
     EventFilter? filter,
     DocumentSnapshot? startAfter,
   });
 
-  /// Mengambil detail acara berdasarkan ID.
-  ///
-  /// Throws [ServerException] jika acara tidak ditemukan.
+  Future<EventPageResult> getEventsPage({
+    EventFilter? filter,
+    DocumentSnapshot? startAfter,
+    int pageSize = 20,
+  });
+
   Future<EventModel> getEventById(String eventId);
 
-  /// Stream real-time untuk memantau perubahan data acara.
   Stream<EventModel> watchEvent(String eventId);
 
-  /// Membuat acara baru di Firestore.
-  ///
-  /// Mengembalikan ID dokumen acara yang baru dibuat.
-  /// Throws [UnauthorizedException] jika pengguna bukan penyelenggara.
   Future<String> createEvent(EventModel event);
 
-  /// Memperbarui data acara yang sudah ada.
-  ///
-  /// Throws [UnauthorizedException] jika pengguna bukan pemilik acara.
   Future<void> updateEvent(String eventId, EventModel event);
 
-  /// Membatalkan acara dan memperbarui status menjadi `dibatalkan`.
-  ///
-  /// Throws [UnauthorizedException] jika pengguna bukan pemilik acara.
   Future<void> cancelEvent(String eventId);
 
-  /// Mengambil semua acara milik penyelenggara berdasarkan [organizerId].
-  ///
-  /// Diurutkan berdasarkan tanggal mulai secara descending (terbaru di atas).
-  ///
-  /// Requirements: 9.1, 9.7
   Future<List<EventModel>> getOrganizerEvents(String organizerId);
 }

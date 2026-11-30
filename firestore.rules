@@ -1,18 +1,122 @@
-rules_version='2'
-
+rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      // This rule allows anyone with your database reference to view, edit,
-      // and delete all data in your database. It is useful for getting
-      // started, but it is configured to expire after 30 days because it
-      // leaves your app open to attackers. At that time, all client
-      // requests to your database will be denied.
-      //
-      // Make sure to write security rules for your app before that time, or
-      // else all client requests to your database will be denied until you
-      // update your rules.
-      allow read, write: if request.time < timestamp.date(2026, 5, 16);
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && getUserRole() == 'admin';
+    }
+
+    function isOrganizer() {
+      return isAuthenticated() &&
+        (getUserRole() == 'penyelenggara' || getUserRole() == 'admin');
+    }
+
+    function isEventOwner(eventId) {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/events/$(eventId)).data.organizerId == request.auth.uid;
+    }
+
+    // Pengguna: hanya pemilik atau admin yang dapat membaca/mengubah profil.
+    // Perubahan role oleh pengguna sendiri dilarang untuk mencegah privilege escalation.
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.role == 'pengguna';
+      allow update: if isAdmin() || (
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Acara: dapat dibaca publik; dibuat/diubah oleh penyelenggara pemilik;
+    // transaksi booking dapat memperbarui field stok `ticketTypes` & `updatedAt`.
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isOrganizer()
+        && request.resource.data.organizerId == request.auth.uid;
+      allow update: if isAdmin()
+        || (isOrganizer() && resource.data.organizerId == request.auth.uid)
+        || (isAuthenticated()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['ticketTypes', 'updatedAt']));
+      allow delete: if isAdmin()
+        || (isOrganizer() && resource.data.organizerId == request.auth.uid);
+    }
+
+    // Peta kursi acara
+    match /seat_maps/{eventId} {
+      allow read: if true;
+      allow create: if isEventOwner(eventId) || isAdmin();
+      allow update: if isEventOwner(eventId) || isAdmin() || (
+        isAuthenticated()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats'])
+      );
+      allow delete: if isEventOwner(eventId) || isAdmin();
+    }
+
+    // Pemesanan tiket
+    match /bookings/{bookingId} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (isAuthenticated() && isEventOwner(resource.data.eventId));
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    // Tiket terbit (QR Code)
+    match /tickets/{ticketCode} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (isAuthenticated() && isEventOwner(resource.data.eventId));
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+      allow update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid)
+        || (isAuthenticated() && isEventOwner(resource.data.eventId));
+      allow delete: if isAdmin();
+    }
+
+    // Riwayat transaksi pembayaran
+    match /payments/{paymentId} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // Notifikasi pengguna
+    match /notifications/{notificationId} {
+      allow read, update: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && (request.resource.data.userId == request.auth.uid || isOrganizer());
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    // Log pemindaian QR pintu masuk
+    match /verification_logs/{logId} {
+      allow read: if isOrganizer();
+      allow create: if isOrganizer()
+        && request.resource.data.scannerId == request.auth.uid;
+      allow update, delete: if isAdmin();
     }
   }
 }

@@ -1,501 +1,324 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../../core/router/app_router.dart';
-import '../domain/payment_provider.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/formatters.dart';
+import '../../../shared/models/booking_model.dart';
+import '../../../shared/models/enums.dart';
+import '../../../shared/services/ticket_pdf_service.dart';
+import '../../../shared/widgets/app_state_views.dart';
+import '../../../shared/widgets/qr_ticket_pass_card.dart';
+import '../../../shared/widgets/responsive_center.dart';
+import '../domain/booking_provider.dart';
 
-/// Halaman konfirmasi pembayaran berhasil.
-///
-/// Menampilkan ringkasan pemesanan, Kode_Tiket, dan QR Code untuk setiap tiket.
-/// Dipanggil setelah Midtrans mengkonfirmasi pembayaran berhasil.
-///
-/// Route: `/pembayaran-berhasil/:bookingId`
-///
-/// Requirements: 6.3, 6.5, 6.6, 8.1
-class PaymentSuccessPage extends ConsumerWidget {
-  const PaymentSuccessPage({super.key, required this.bookingId});
-
+/// Halaman konfirmasi setelah pembayaran berhasil beserta e-tiket QR Code
+/// dan ekspor PDF lintas platform.
+class PaymentSuccessPage extends ConsumerStatefulWidget {
   final String bookingId;
 
+  const PaymentSuccessPage({super.key, required this.bookingId});
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final bookingAsync = ref.watch(watchBookingProvider(bookingId));
+  ConsumerState<PaymentSuccessPage> createState() => _PaymentSuccessPageState();
+}
 
-    return bookingAsync.when(
-      loading: () => const _LoadingScaffold(),
-      error: (e, _) => _ErrorScaffold(
-        message: 'Pemesanan tidak ditemukan.',
-        onBack: () => context.go(AppRoutes.beranda),
-      ),
-      data: (booking) {
-        final theme = Theme.of(context);
-        final currencyFormat = NumberFormat.currency(
-          locale: 'id_ID',
-          symbol: 'Rp ',
-          decimalDigits: 0,
+class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
+  final PageController _pageController = PageController(viewportFraction: 0.94);
+  int _currentTicketIndex = 0;
+  bool _isExportingPdf = false;
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _exportPdf(BookingModel booking) async {
+    setState(() => _isExportingPdf = true);
+    try {
+      final service = TicketPdfService();
+      final bytes = await service.generateTicketPdfBytes(booking);
+      final fileName = service.buildFileName(booking);
+      await Share.shareXFiles(
+        [XFile.fromData(bytes, mimeType: 'application/pdf', name: fileName)],
+        subject: 'E-Tiket ${booking.eventName}',
+        text: 'E-Tiket resmi untuk ${booking.eventName}',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengekspor PDF: $e')),
         );
+      }
+    } finally {
+      if (mounted) setState(() => _isExportingPdf = false);
+    }
+  }
 
-        return Scaffold(
-          backgroundColor: theme.colorScheme.surface,
-          appBar: AppBar(
-            title: const Text(
-              'Pembayaran Berhasil',
-              style: TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w600),
-            ),
-            automaticallyImplyLeading: false,
+  @override
+  Widget build(BuildContext context) {
+    final bookingAsync = ref.watch(watchBookingProvider(widget.bookingId));
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) context.go(AppRoutes.tiketSaya);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Pembayaran Berhasil'),
+          leading: IconButton(
+            tooltip: 'Ke Tiket Saya',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () => context.go(AppRoutes.tiketSaya),
           ),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // ── Header sukses ──────────────────────────────────────
-                _SuccessHeader(),
+        ),
+        body: bookingAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (err, _) => AppErrorState(
+            error: err,
+            onRetry: () =>
+                ref.invalidate(watchBookingProvider(widget.bookingId)),
+          ),
+          data: (booking) => _buildContent(context, booking),
+        ),
+      ),
+    );
+  }
 
-                const SizedBox(height: 24),
+  Widget _buildContent(BuildContext context, BookingModel booking) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = context.appColors;
+    final codes = booking.ticketCodes;
 
-                // ── Ringkasan pemesanan ────────────────────────────────
-                _BookingSummaryCard(
-                  eventName: booking.eventName,
-                  ticketTypeName: booking.ticketTypeName,
-                  quantity: booking.quantity,
-                  totalAmount: booking.totalAmount,
-                  currencyFormat: currencyFormat,
-                ),
-
-                const SizedBox(height: 24),
-
-                // ── QR Code tiket ──────────────────────────────────────
-                if (booking.ticketCodes.isNotEmpty) ...[
+    return ResponsiveCenter(
+      maxWidth: 680,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          // ── Celebration Card ────────────────────────────────────────────
+          Card(
+            margin: EdgeInsets.zero,
+            color: c.successContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: c.success,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 32,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   Text(
-                    'Tiket Anda',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontFamily: 'Poppins',
+                    'Pembayaran Berhasil!',
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      color: c.onSuccessContainer,
                       fontWeight: FontWeight.w700,
                     ),
+                    textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 12),
-                  ...booking.ticketCodes.asMap().entries.map(
-                    (entry) => Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: _TicketQrCard(
-                        ticketCode: entry.value,
-                        ticketNumber: entry.key + 1,
-                        totalTickets: booking.ticketCodes.length,
-                      ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'E-Tiket untuk ${booking.eventName} sudah aktif dan siap digunakan.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: c.onSuccessContainer,
                     ),
+                    textAlign: TextAlign.center,
                   ),
-                ] else ...[
-                  // Tiket sedang disiapkan (webhook belum diproses)
-                  _TicketPendingCard(),
                 ],
-
-                const SizedBox(height: 32),
-
-                // ── Tombol aksi ────────────────────────────────────────
-                Semantics(
-                  label: 'Lihat Tiket Saya',
-                  child: ElevatedButton.icon(
-                    onPressed: () => context.go(AppRoutes.tiketSaya),
-                    icon: const Icon(Icons.confirmation_number_outlined),
-                    label: const Text(
-                      'Lihat Tiket Saya',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                Semantics(
-                  label: 'Kembali ke Beranda',
-                  child: OutlinedButton.icon(
-                    onPressed: () => context.go(AppRoutes.beranda),
-                    icon: const Icon(Icons.home_outlined),
-                    label: const Text(
-                      'Kembali ke Beranda',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-              ],
+              ),
             ),
           ),
-        );
-      },
-    );
-  }
-}
+          const SizedBox(height: 18),
 
-// ---------------------------------------------------------------------------
-// Header sukses
-// ---------------------------------------------------------------------------
-
-class _SuccessHeader extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Semantics(
-      label: 'Pembayaran berhasil',
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
-        decoration: BoxDecoration(
-          color: Colors.green.shade50,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.green.shade200),
-        ),
-        child: Column(
-          children: [
-            const Icon(
-              Icons.check_circle,
-              color: Colors.green,
-              size: 72,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Pembayaran Berhasil!',
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontFamily: 'Poppins',
-                fontWeight: FontWeight.w700,
-                color: Colors.green.shade800,
+          // ── QR Pass Carousel ────────────────────────────────────────────
+          if (codes.isEmpty)
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Tiket Sedang Disiapkan',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ],
+                ),
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Tiket Anda telah berhasil dipesan. '
-              'Tunjukkan QR Code di bawah saat memasuki acara.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.green.shade700,
+            )
+          else ...[
+            SizedBox(
+              height: 430,
+              child: PageView.builder(
+                controller: _pageController,
+                itemCount: codes.length,
+                onPageChanged: (idx) =>
+                    setState(() => _currentTicketIndex = idx),
+                itemBuilder: (context, index) {
+                  final seat = (booking.seatNumbers != null &&
+                          index < booking.seatNumbers!.length)
+                      ? booking.seatNumbers![index]
+                      : null;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: QrTicketPassCard(
+                      ticketCode: codes[index],
+                      eventName: booking.eventName,
+                      ticketTypeName: booking.ticketTypeName,
+                      index: index + 1,
+                      totalCount: codes.length,
+                      seatNumber: seat,
+                      status: TicketStatus.aktif,
+                    ),
+                  );
+                },
               ),
-              textAlign: TextAlign.center,
             ),
+            if (codes.length > 1) ...[
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(
+                  codes.length,
+                  (i) => Container(
+                    width: i == _currentTicketIndex ? 20 : 8,
+                    height: 8,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    decoration: BoxDecoration(
+                      color: i == _currentTicketIndex
+                          ? cs.primary
+                          : c.subtleBorder,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
-        ),
-      ),
-    );
-  }
-}
+          const SizedBox(height: 18),
 
-// ---------------------------------------------------------------------------
-// Kartu ringkasan pemesanan
-// ---------------------------------------------------------------------------
-
-class _BookingSummaryCard extends StatelessWidget {
-  const _BookingSummaryCard({
-    required this.eventName,
-    required this.ticketTypeName,
-    required this.quantity,
-    required this.totalAmount,
-    required this.currencyFormat,
-  });
-
-  final String eventName;
-  final String ticketTypeName;
-  final int quantity;
-  final double totalAmount;
-  final NumberFormat currencyFormat;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Ringkasan Pemesanan',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontFamily: 'Poppins',
-                fontWeight: FontWeight.w700,
+          // ── Ringkasan Transaksi ─────────────────────────────────────────
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Detail Transaksi', style: theme.textTheme.titleMedium),
+                  const Divider(height: 18),
+                  _InfoRow(label: 'ID Pesanan', value: booking.id),
+                  const SizedBox(height: 6),
+                  _InfoRow(
+                    label: 'Jenis Tiket',
+                    value: '${booking.ticketTypeName} (${booking.quantity}×)',
+                  ),
+                  if (booking.paymentMethod != null) ...[
+                    const SizedBox(height: 6),
+                    _InfoRow(
+                      label: 'Metode Bayar',
+                      value: booking.paymentMethod!,
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  _InfoRow(
+                    label: 'Total Dibayar',
+                    value: AppFormatters.formatCurrencyOrFree(
+                      booking.totalAmount,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const Divider(height: 24),
-            _SummaryRow(label: 'Acara', value: eventName),
-            const SizedBox(height: 8),
-            _SummaryRow(label: 'Jenis Tiket', value: ticketTypeName),
-            const SizedBox(height: 8),
-            _SummaryRow(label: 'Jumlah Tiket', value: '$quantity tiket'),
-            const Divider(height: 24),
-            _SummaryRow(
-              label: 'Total Pembayaran',
-              value: currencyFormat.format(totalAmount),
-              isTotal: true,
+          ),
+          const SizedBox(height: 20),
+
+          // ── Action Buttons ──────────────────────────────────────────────
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed:
+                  _isExportingPdf || codes.isEmpty ? null : () => _exportPdf(booking),
+              icon: _isExportingPdf
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.picture_as_pdf_outlined),
+              label: Text(
+                _isExportingPdf ? 'Menyiapkan PDF...' : 'Unduh / Bagikan E-Tiket PDF',
+              ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => context.go(AppRoutes.tiketSaya),
+                  child: const Text('Lihat Tiket Saya'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => context.go(AppRoutes.beranda),
+                  child: const Text('Ke Beranda'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 }
 
-class _SummaryRow extends StatelessWidget {
-  const _SummaryRow({
-    required this.label,
-    required this.value,
-    this.isTotal = false,
-  });
-
+class _InfoRow extends StatelessWidget {
   final String label;
   final String value;
-  final bool isTotal;
+
+  const _InfoRow({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Expanded(
-          flex: 2,
-          child: Text(
-            label,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              fontFamily: 'Poppins',
-            ),
+        Text(
+          label,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: context.appColors.mutedText,
           ),
         ),
-        Expanded(
-          flex: 3,
+        const SizedBox(width: 12),
+        Flexible(
           child: Text(
             value,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontFamily: 'Poppins',
-              fontWeight: isTotal ? FontWeight.w700 : FontWeight.w500,
-              color: isTotal ? theme.colorScheme.primary : null,
-            ),
             textAlign: TextAlign.end,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ],
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Kartu QR Code tiket
-// ---------------------------------------------------------------------------
-
-class _TicketQrCard extends StatelessWidget {
-  const _TicketQrCard({
-    required this.ticketCode,
-    required this.ticketNumber,
-    required this.totalTickets,
-  });
-
-  final String ticketCode;
-  final int ticketNumber;
-  final int totalTickets;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            if (totalTickets > 1) ...[
-              Text(
-                'Tiket $ticketNumber dari $totalTickets',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  fontFamily: 'Poppins',
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.primary,
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
-
-            // QR Code
-            Semantics(
-              label: 'QR Code untuk Kode Tiket $ticketCode',
-              child: QrImageView(
-                data: ticketCode,
-                version: QrVersions.auto,
-                size: 200.0,
-                backgroundColor: Colors.white,
-                errorStateBuilder: (ctx, err) => const SizedBox(
-                  width: 200,
-                  height: 200,
-                  child: Center(
-                    child: Text(
-                      'Gagal memuat QR Code',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // Label Kode_Tiket
-            Text(
-              'Kode_Tiket',
-              style: theme.textTheme.labelMedium?.copyWith(
-                fontFamily: 'Poppins',
-                fontWeight: FontWeight.w600,
-                color: theme.colorScheme.onSurfaceVariant,
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(height: 4),
-            SelectableText(
-              ticketCode,
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontFamily: 'monospace',
-                color: theme.colorScheme.onSurface,
-                letterSpacing: 0.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Kartu tiket sedang disiapkan (ticketCodes belum tersedia)
-// ---------------------------------------------------------------------------
-
-class _TicketPendingCard extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(height: 16),
-            Text(
-              'Tiket Sedang Disiapkan',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontFamily: 'Poppins',
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'QR Code tiket Anda sedang diproses. '
-              'Halaman ini akan diperbarui secara otomatis.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Loading scaffold
-// ---------------------------------------------------------------------------
-
-class _LoadingScaffold extends StatelessWidget {
-  const _LoadingScaffold();
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Pembayaran Berhasil'),
-        automaticallyImplyLeading: false,
-      ),
-      body: const Center(child: CircularProgressIndicator()),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Error scaffold
-// ---------------------------------------------------------------------------
-
-class _ErrorScaffold extends StatelessWidget {
-  const _ErrorScaffold({
-    required this.message,
-    required this.onBack,
-  });
-
-  final String message;
-  final VoidCallback onBack;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Pembayaran Berhasil'),
-        automaticallyImplyLeading: false,
-      ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.error_outline, size: 64, color: Colors.red),
-              const SizedBox(height: 16),
-              Text(
-                message,
-                style: Theme.of(context).textTheme.titleMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 24),
-              ElevatedButton(
-                onPressed: onBack,
-                child: const Text('Kembali ke Beranda'),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
