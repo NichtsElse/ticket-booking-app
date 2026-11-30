@@ -163,7 +163,7 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
             )
           else ...[
             SizedBox(
-              height: 430,
+              height: 492,
               child: PageView.builder(
                 controller: _pageController,
                 itemCount: codes.length,
@@ -176,14 +176,17 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                       : null;
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: QrTicketPassCard(
-                      ticketCode: codes[index],
-                      eventName: booking.eventName,
-                      ticketTypeName: booking.ticketTypeName,
-                      index: index + 1,
-                      totalCount: codes.length,
-                      seatNumber: seat,
-                      status: TicketStatus.aktif,
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: QrTicketPassCard(
+                        ticketCode: codes[index],
+                        eventName: booking.eventName,
+                        ticketTypeName: booking.ticketTypeName,
+                        index: index + 1,
+                        totalCount: codes.length,
+                        seatNumber: seat,
+                        status: TicketStatus.aktif,
+                      ),
                     ),
                   );
                 },

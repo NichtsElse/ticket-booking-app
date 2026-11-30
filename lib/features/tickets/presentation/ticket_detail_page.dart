@@ -254,7 +254,7 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
                 // ── QR Pass Carousel ──────────────────────────────────────
                 if (isPaid && codes.isNotEmpty) ...[
                   SizedBox(
-                    height: 430,
+                    height: 492,
                     child: PageView.builder(
                       controller: _pageController,
                       itemCount: codes.length,
@@ -270,14 +270,17 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
                             ticketStatusByCode[code] ?? TicketStatus.aktif;
                         return Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: QrTicketPassCard(
-                            ticketCode: code,
-                            eventName: booking.eventName,
-                            ticketTypeName: booking.ticketTypeName,
-                            index: index + 1,
-                            totalCount: codes.length,
-                            seatNumber: seat,
-                            status: status,
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: QrTicketPassCard(
+                              ticketCode: code,
+                              eventName: booking.eventName,
+                              ticketTypeName: booking.ticketTypeName,
+                              index: index + 1,
+                              totalCount: codes.length,
+                              seatNumber: seat,
+                              status: status,
+                            ),
                           ),
                         );
                       },

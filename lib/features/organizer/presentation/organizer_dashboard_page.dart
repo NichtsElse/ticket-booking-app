@@ -161,13 +161,15 @@ class _DashboardBody extends ConsumerWidget {
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final cols = constraints.maxWidth >= 680 ? 4 : 2;
-                    return GridView.count(
-                      crossAxisCount: cols,
+                    return GridView(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
-                      mainAxisSpacing: 10,
-                      crossAxisSpacing: 10,
-                      childAspectRatio: constraints.maxWidth >= 680 ? 1.55 : 1.7,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        mainAxisExtent: 118,
+                      ),
                       children: [
                         _KpiCard(
                           icon: Icons.event_available_rounded,

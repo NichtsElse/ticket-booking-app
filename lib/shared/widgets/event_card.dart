@@ -64,7 +64,7 @@ class _HorizontalEventCard extends StatelessWidget {
                     AppImage(
                       imageUrl: event.bannerUrl,
                       category: event.category,
-                      height: 138,
+                      height: 132,
                       width: double.infinity,
                     ),
                     Positioned(
@@ -103,7 +103,7 @@ class _HorizontalEventCard extends StatelessWidget {
                 ),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -155,7 +155,7 @@ class _HorizontalEventCard extends StatelessWidget {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            _EventPriceText(event: event),
+                            Flexible(child: _EventPriceText(event: event)),
                             Icon(
                               Icons.arrow_forward_rounded,
                               size: 18,
@@ -209,13 +209,14 @@ class _VerticalEventCard extends StatelessWidget {
                 AppImage(
                   imageUrl: event.bannerUrl,
                   category: event.category,
-                  width: 108,
-                  height: 118,
+                  width: 112,
+                  height: 134,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
@@ -223,23 +224,27 @@ class _VerticalEventCard extends StatelessWidget {
                           CategoryBadge(category: event.category),
                           const SizedBox(width: 6),
                           if (available > 0 && available <= 20)
-                            Text(
-                              'Sisa $available',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: c.accent,
-                                fontWeight: FontWeight.w700,
+                            Flexible(
+                              child: Text(
+                                'Sisa $available',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: c.accent,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Text(
                         event.name,
                         style: theme.textTheme.titleMedium,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 5),
                       Row(
                         children: [
                           Icon(
@@ -277,11 +282,11 @@ class _VerticalEventCard extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          _EventPriceText(event: event),
+                          Flexible(child: _EventPriceText(event: event)),
                           if (!event.hasAvailableTickets)
                             Text(
                               'Habis',
@@ -322,6 +327,8 @@ class _EventPriceText extends StatelessWidget {
           color: context.appColors.success,
           fontWeight: FontWeight.w700,
         ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       );
     }
 
@@ -332,6 +339,8 @@ class _EventPriceText extends StatelessWidget {
           color: context.appColors.success,
           fontWeight: FontWeight.w700,
         ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       );
     }
 
@@ -341,6 +350,8 @@ class _EventPriceText extends StatelessWidget {
         color: cs.primary,
         fontWeight: FontWeight.w700,
       ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 }

@@ -171,9 +171,9 @@ class QrTicketPassCard extends StatelessWidget {
                     StatusBadge.ticket(context, status),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
@@ -185,7 +185,7 @@ class QrTicketPassCard extends StatelessWidget {
                     child: QrImageView(
                       data: ticketCode,
                       version: QrVersions.auto,
-                      size: 184,
+                      size: 168,
                       backgroundColor: Colors.white,
                       eyeStyle: const QrEyeStyle(
                         eyeShape: QrEyeShape.square,
@@ -198,7 +198,7 @@ class QrTicketPassCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
                 Text(
                   'Kode Tiket',
                   style: theme.textTheme.labelSmall,

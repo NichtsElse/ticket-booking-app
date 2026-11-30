@@ -268,7 +268,7 @@ class HomePage extends ConsumerWidget {
                       );
                     }
                     return SizedBox(
-                      height: 300,
+                      height: 316,
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
                         padding: const EdgeInsets.symmetric(
@@ -289,7 +289,7 @@ class HomePage extends ConsumerWidget {
                     );
                   },
                   loading: () => SizedBox(
-                    height: 290,
+                    height: 316,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -367,7 +367,7 @@ class HomePage extends ConsumerWidget {
                             crossAxisCount: cols,
                             mainAxisSpacing: 12,
                             crossAxisSpacing: 12,
-                            mainAxisExtent: 146,
+                            mainAxisExtent: 180,
                           ),
                           itemBuilder: (context, index) {
                             final event = events[index];

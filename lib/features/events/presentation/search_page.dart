@@ -252,7 +252,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               crossAxisCount: cols,
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
-              mainAxisExtent: 146,
+              mainAxisExtent: 180,
             ),
             itemBuilder: (context, index) {
               if (index >= state.events.length) {
