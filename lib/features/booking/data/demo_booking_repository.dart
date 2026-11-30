@@ -25,6 +25,11 @@ class DemoBookingRepository implements BookingRepository {
     if (event == null) {
       throw const TicketUnavailableException('Acara tidak ditemukan.');
     }
+    if (event.organizerId == booking.userId) {
+      throw const TicketUnavailableException(
+        'Penyelenggara tidak dapat membeli tiket acaranya sendiri.',
+      );
+    }
     if (event.status == EventStatus.dibatalkan ||
         event.status == EventStatus.selesai) {
       throw const TicketUnavailableException(
@@ -202,6 +207,26 @@ class DemoBookingRepository implements BookingRepository {
 
     final now = DateTime.now();
     final event = _store.getEvent(existing.eventId);
+
+    if (existing.status == BookingStatus.berhasil) {
+      final hasUsedTicket = existing.ticketCodes.any(
+        (code) => _store.getTicket(code)?.status == TicketStatus.sudahDigunakan,
+      );
+      if (hasUsedTicket) {
+        throw const BookingCancellationException(
+          'Pemesanan tidak dapat dibatalkan karena tiket sudah digunakan.',
+        );
+      }
+
+      final startDate = event?.startDate ?? existing.eventDate;
+      if (startDate != null &&
+          startDate.difference(now) < const Duration(hours: 24)) {
+        throw const BookingCancellationException(
+          'Pembatalan tiket hanya dapat dilakukan maksimal 24 jam sebelum acara dimulai.',
+        );
+      }
+    }
+
     if (event != null) {
       final updatedTypes = event.ticketTypes.map((tt) {
         if (tt.id != existing.ticketTypeId) return tt;
@@ -273,6 +298,7 @@ class DemoBookingRepository implements BookingRepository {
 
     final now = DateTime.now();
     final event = _store.getEvent(existing.eventId);
+
     if (event != null) {
       final updatedTypes = event.ticketTypes.map((tt) {
         if (tt.id != existing.ticketTypeId) return tt;

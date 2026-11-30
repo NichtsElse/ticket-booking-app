@@ -50,20 +50,35 @@ class AppRoutes {
   static const String pengaturanDeveloper = '/pengaturan-developer';
 }
 
-final _publicRoutes = {
+const _authOnlyRoutes = {
   AppRoutes.masuk,
   AppRoutes.daftar,
   AppRoutes.lupaKataSandi,
-  if (kDebugMode) AppRoutes.pengaturanDeveloper,
 };
 
-bool _isPublicRoute(String location) {
-  return _publicRoutes.any((route) => location.startsWith(route));
+bool _isGuestAllowedRoute(String location) {
+  if (_authOnlyRoutes.contains(location)) return true;
+  if (location == AppRoutes.beranda ||
+      location == AppRoutes.cari ||
+      location == AppRoutes.tiketSaya ||
+      location == AppRoutes.profil) {
+    return true;
+  }
+  if (location.startsWith('/acara/')) return true;
+  if (kDebugMode && location == AppRoutes.pengaturanDeveloper) return true;
+  return false;
 }
 
 bool _isOrganizerRoute(String location) {
   return location.startsWith('/penyelenggara') ||
       location.startsWith(AppRoutes.pemindaiQr);
+}
+
+List<String>? _parseBatchIds(Uri uri) {
+  final raw = uri.queryParameters['ids'];
+  if (raw == null || raw.isEmpty) return null;
+  final list = raw.split(',').where((s) => s.isNotEmpty).toList();
+  return list.isEmpty ? null : list;
 }
 
 @Riverpod(keepAlive: true)
@@ -94,13 +109,12 @@ GoRouter appRouter(AppRouterRef ref) {
 
       final user = authValue.valueOrNull;
       final isLoggedIn = user != null;
-      final isPublic = _isPublicRoute(location);
 
-      if (!isLoggedIn && !isPublic) {
+      if (!isLoggedIn && !_isGuestAllowedRoute(location)) {
         return AppRoutes.masuk;
       }
 
-      if (isLoggedIn && isPublic && location != AppRoutes.pengaturanDeveloper) {
+      if (isLoggedIn && _authOnlyRoutes.contains(location)) {
         return AppRoutes.beranda;
       }
 
@@ -203,20 +217,26 @@ GoRouter appRouter(AppRouterRef ref) {
       GoRoute(
         path: AppRoutes.checkout,
         name: 'checkout',
-        builder: (context, state) =>
-            CheckoutPage(bookingId: state.pathParameters['bookingId']!),
+        builder: (context, state) => CheckoutPage(
+          bookingId: state.pathParameters['bookingId']!,
+          batchIds: _parseBatchIds(state.uri),
+        ),
       ),
       GoRoute(
         path: AppRoutes.pembayaran,
         name: 'pembayaran',
-        builder: (context, state) =>
-            PaymentPage(bookingId: state.pathParameters['bookingId']!),
+        builder: (context, state) => PaymentPage(
+          bookingId: state.pathParameters['bookingId']!,
+          batchIds: _parseBatchIds(state.uri),
+        ),
       ),
       GoRoute(
         path: AppRoutes.pembayaranBerhasil,
         name: 'pembayaran-berhasil',
-        builder: (context, state) =>
-            PaymentSuccessPage(bookingId: state.pathParameters['bookingId']!),
+        builder: (context, state) => PaymentSuccessPage(
+          bookingId: state.pathParameters['bookingId']!,
+          batchIds: _parseBatchIds(state.uri),
+        ),
       ),
       GoRoute(
         path: AppRoutes.tiket,

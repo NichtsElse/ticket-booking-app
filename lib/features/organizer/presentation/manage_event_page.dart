@@ -530,7 +530,8 @@ class _ManageEventPageState extends ConsumerState<ManageEventPage> {
                     data: entry.value,
                     canRemove: !isCancelled &&
                         _ticketTypes.length > 1 &&
-                        entry.value.existingSold == 0,
+                        entry.value.existingSold == 0 &&
+                        entry.value.existingReserved == 0,
                     onRemove: () => _removeTicketType(entry.key),
                   ),
                 ),

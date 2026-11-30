@@ -59,10 +59,21 @@ class _CartPageState extends ConsumerState<CartPage> {
       return;
     }
 
-    if (booking.status == BookingStatus.berhasil) {
-      context.go('/pembayaran-berhasil/${booking.id}');
+    final createdList = ref.read(checkoutProvider).createdBookings;
+    final pending = createdList
+        .where((b) => b.status == BookingStatus.menungguPembayaran)
+        .toList();
+
+    if (pending.isEmpty) {
+      final idsParam = createdList.length > 1
+          ? '?ids=${createdList.map((b) => b.id).join(',')}'
+          : '';
+      context.go('/pembayaran-berhasil/${createdList.first.id}$idsParam');
     } else {
-      context.push('/checkout/${booking.id}');
+      final idsParam = pending.length > 1
+          ? '?ids=${pending.map((b) => b.id).join(',')}'
+          : '';
+      context.push('/checkout/${pending.first.id}$idsParam');
     }
   }
 
@@ -115,7 +126,10 @@ class _CartPageState extends ConsumerState<CartPage> {
     final c = context.appColors;
 
     final subtotal = cartState.totalPrice;
-    final serviceFee = CheckoutNotifier.hitungBiayaLayanan(subtotal);
+    final serviceFee = cartState.items.fold<double>(
+      0.0,
+      (sum, item) => sum + CheckoutNotifier.hitungBiayaLayanan(item.subtotal),
+    );
     final grandTotal = subtotal + serviceFee;
 
     return Scaffold(

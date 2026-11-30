@@ -20,6 +20,7 @@ import '../../../shared/widgets/seat_map_widget.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/status_badge.dart';
 import '../../../shared/widgets/sticky_bottom_bar.dart';
+import '../../auth/domain/auth_provider.dart';
 import '../../booking/domain/cart_item.dart';
 import '../../booking/domain/cart_provider.dart';
 import '../domain/event_provider.dart';
@@ -265,13 +266,16 @@ class _EventDetailPageState extends ConsumerState<EventDetailPage> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final c = context.appColors;
+    final user = ref.watch(authStateProvider).valueOrNull;
+    final isOwnEvent = user != null && user.id == event.organizerId;
     final seatMapAsync = event.hasSeatMap
         ? ref.watch(seatMapProvider(event.id))
         : null;
     final seatMap = seatMapAsync?.valueOrNull;
 
-    final canBook = event.status == EventStatus.akanDatang ||
-        event.status == EventStatus.berlangsung;
+    final canBook = (event.status == EventStatus.akanDatang ||
+            event.status == EventStatus.berlangsung) &&
+        !isOwnEvent;
     final selectedCount = _totalSelectedCount(event);
     final totalPrice = _totalSelectedPrice(event, seatMap);
 
@@ -672,69 +676,116 @@ class _EventDetailPageState extends ConsumerState<EventDetailPage> {
           ),
         ],
       ),
-      bottomNavigationBar: !canBook
-          ? null
-          : StickyBottomBar(
+      bottomNavigationBar: isOwnEvent
+          ? StickyBottomBar(
               child: Row(
                 children: [
                   Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          selectedCount > 0
-                              ? '$selectedCount tiket dipilih'
-                              : 'Mulai dari',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        Text(
-                          selectedCount > 0
-                              ? AppFormatters.formatCurrencyOrFree(totalPrice)
-                              : AppFormatters.formatCurrencyOrFree(
-                                  event.lowestPrice ?? 0,
-                                ),
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            color: cs.primary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      'Anda adalah penyelenggara acara ini',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
-                  if (selectedCount == 0)
-                    ElevatedButton.icon(
-                      onPressed: _scrollToTicketSection,
-                      icon: const Icon(Icons.confirmation_number_outlined),
-                      label: const Text('Pilih Tiket'),
-                    )
-                  else ...[
-                    OutlinedButton(
-                      onPressed: () {
-                        if (_addSelectionToCart(event, seatMap)) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Tiket ditambahkan ke keranjang.'),
-                            ),
-                          );
-                        }
-                      },
-                      child: const Text('+ Keranjang'),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: () {
-                        if (_addSelectionToCart(event, seatMap)) {
-                          context.push(AppRoutes.keranjang);
-                        }
-                      },
-                      child: const Text('Pesan'),
-                    ),
-                  ],
+                  ElevatedButton.icon(
+                    onPressed: () =>
+                        context.push('/penyelenggara/acara/${event.id}'),
+                    icon: const Icon(Icons.edit_calendar_rounded),
+                    label: const Text('Kelola Acara'),
+                  ),
                 ],
               ),
-            ),
+            )
+          : !canBook
+              ? null
+              : StickyBottomBar(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              selectedCount > 0
+                                  ? '$selectedCount tiket dipilih'
+                                  : 'Mulai dari',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                            Text(
+                              selectedCount > 0
+                                  ? AppFormatters.formatCurrencyOrFree(
+                                      totalPrice,
+                                    )
+                                  : AppFormatters.formatCurrencyOrFree(
+                                      event.lowestPrice ?? 0,
+                                    ),
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                color: cs.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      if (selectedCount == 0)
+                        ElevatedButton.icon(
+                          onPressed: _scrollToTicketSection,
+                          icon: const Icon(Icons.confirmation_number_outlined),
+                          label: const Text('Pilih Tiket'),
+                        )
+                      else ...[
+                        OutlinedButton(
+                          onPressed: () {
+                            if (user == null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Silakan masuk terlebih dahulu untuk memesan tiket.',
+                                  ),
+                                ),
+                              );
+                              context.push(AppRoutes.masuk);
+                              return;
+                            }
+                            if (_addSelectionToCart(event, seatMap)) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content:
+                                      Text('Tiket ditambahkan ke keranjang.'),
+                                ),
+                              );
+                            }
+                          },
+                          child: const Text('+ Keranjang'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          onPressed: () {
+                            if (user == null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Silakan masuk terlebih dahulu untuk memesan tiket.',
+                                  ),
+                                ),
+                              );
+                              context.push(AppRoutes.masuk);
+                              return;
+                            }
+                            if (_addSelectionToCart(event, seatMap)) {
+                              context.push(AppRoutes.keranjang);
+                            }
+                          },
+                          child: const Text('Pesan'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
     );
   }
 }

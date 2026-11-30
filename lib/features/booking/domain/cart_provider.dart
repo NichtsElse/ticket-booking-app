@@ -130,6 +130,17 @@ class CartNotifier extends StateNotifier<CartState> {
 
     if (index < 0) return false;
 
+    final currentItem = state.items[index];
+    if (currentItem.seatNumbers != null &&
+        currentItem.seatNumbers!.isNotEmpty &&
+        currentItem.seatNumbers!.length != quantity) {
+      state = state.copyWith(
+        errorMessage:
+            'Untuk tiket bernomor kursi, ubah pilihan langsung pada peta kursi.',
+      );
+      return false;
+    }
+
     if (quantity <= 0) {
       return removeItem(eventId, ticketTypeId);
     }

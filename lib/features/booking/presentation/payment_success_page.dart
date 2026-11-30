@@ -18,8 +18,13 @@ import '../domain/booking_provider.dart';
 /// dan ekspor PDF lintas platform.
 class PaymentSuccessPage extends ConsumerStatefulWidget {
   final String bookingId;
+  final List<String>? batchIds;
 
-  const PaymentSuccessPage({super.key, required this.bookingId});
+  const PaymentSuccessPage({
+    super.key,
+    required this.bookingId,
+    this.batchIds,
+  });
 
   @override
   ConsumerState<PaymentSuccessPage> createState() => _PaymentSuccessPageState();
@@ -30,22 +35,33 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
   int _currentTicketIndex = 0;
   bool _isExportingPdf = false;
 
+  List<String> get _effectiveIds =>
+      (widget.batchIds != null && widget.batchIds!.isNotEmpty)
+          ? widget.batchIds!
+          : [widget.bookingId];
+
   @override
   void dispose() {
     _pageController.dispose();
     super.dispose();
   }
 
-  Future<void> _exportPdf(BookingModel booking) async {
+  Future<void> _exportPdf(List<BookingModel> bookings) async {
     setState(() => _isExportingPdf = true);
     try {
       final service = TicketPdfService();
-      final bytes = await service.generateTicketPdfBytes(booking);
-      final fileName = service.buildFileName(booking);
+      final files = <XFile>[];
+      for (final b in bookings) {
+        if (b.ticketCodes.isEmpty) continue;
+        final bytes = await service.generateTicketPdfBytes(b);
+        final fileName = service.buildFileName(b);
+        files.add(XFile.fromData(bytes, mimeType: 'application/pdf', name: fileName));
+      }
+      if (files.isEmpty) return;
       await Share.shareXFiles(
-        [XFile.fromData(bytes, mimeType: 'application/pdf', name: fileName)],
-        subject: 'E-Tiket ${booking.eventName}',
-        text: 'E-Tiket resmi untuk ${booking.eventName}',
+        files,
+        subject: 'E-Tiket ${bookings.first.eventName}',
+        text: 'E-Tiket resmi untuk ${bookings.first.eventName}',
       );
     } catch (e) {
       if (mounted) {
@@ -60,7 +76,14 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bookingAsync = ref.watch(watchBookingProvider(widget.bookingId));
+    final asyncList = [
+      for (final id in _effectiveIds) ref.watch(watchBookingProvider(id)),
+    ];
+    final firstError = asyncList.cast<AsyncValue<BookingModel>?>().firstWhere(
+          (a) => a!.hasError,
+          orElse: () => null,
+        );
+    final isLoading = asyncList.any((a) => a.isLoading && !a.hasValue);
 
     return PopScope(
       canPop: false,
@@ -76,24 +99,43 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
             onPressed: () => context.go(AppRoutes.tiketSaya),
           ),
         ),
-        body: bookingAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, _) => AppErrorState(
-            error: err,
-            onRetry: () =>
-                ref.invalidate(watchBookingProvider(widget.bookingId)),
-          ),
-          data: (booking) => _buildContent(context, booking),
-        ),
+        body: firstError != null
+            ? AppErrorState(
+                error: firstError.error!,
+                onRetry: () {
+                  for (final id in _effectiveIds) {
+                    ref.invalidate(watchBookingProvider(id));
+                  }
+                },
+              )
+            : isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _buildContent(
+                    context,
+                    asyncList.map((a) => a.requireValue).toList(),
+                  ),
       ),
     );
   }
 
-  Widget _buildContent(BuildContext context, BookingModel booking) {
+  Widget _buildContent(BuildContext context, List<BookingModel> bookings) {
+    final booking = bookings.first;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final c = context.appColors;
-    final codes = booking.ticketCodes;
+
+    final passEntries = <({BookingModel booking, String code, String? seat})>[];
+    for (final b in bookings) {
+      for (var i = 0; i < b.ticketCodes.length; i++) {
+        final seat = (b.seatNumbers != null && i < b.seatNumbers!.length)
+            ? b.seatNumbers![i]
+            : null;
+        passEntries.add((booking: b, code: b.ticketCodes[i], seat: seat));
+      }
+    }
+
+    final totalPaid = bookings.fold<double>(0.0, (sum, b) => sum + b.totalAmount);
+    final totalQty = bookings.fold<int>(0, (sum, b) => sum + b.quantity);
 
     return ResponsiveCenter(
       maxWidth: 680,
@@ -131,7 +173,9 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'E-Tiket untuk ${booking.eventName} sudah aktif dan siap digunakan.',
+                    bookings.length > 1
+                        ? '$totalQty E-Tiket untuk ${bookings.length} pesanan sudah aktif dan siap digunakan.'
+                        : 'E-Tiket untuk ${booking.eventName} sudah aktif dan siap digunakan.',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: c.onSuccessContainer,
                     ),
@@ -144,7 +188,7 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
           const SizedBox(height: 18),
 
           // ── QR Pass Carousel ────────────────────────────────────────────
-          if (codes.isEmpty)
+          if (passEntries.isEmpty)
             Card(
               margin: EdgeInsets.zero,
               child: Padding(
@@ -166,25 +210,22 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
               height: 492,
               child: PageView.builder(
                 controller: _pageController,
-                itemCount: codes.length,
+                itemCount: passEntries.length,
                 onPageChanged: (idx) =>
                     setState(() => _currentTicketIndex = idx),
                 itemBuilder: (context, index) {
-                  final seat = (booking.seatNumbers != null &&
-                          index < booking.seatNumbers!.length)
-                      ? booking.seatNumbers![index]
-                      : null;
+                  final entry = passEntries[index];
                   return Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: QrTicketPassCard(
-                        ticketCode: codes[index],
-                        eventName: booking.eventName,
-                        ticketTypeName: booking.ticketTypeName,
+                        ticketCode: entry.code,
+                        eventName: entry.booking.eventName,
+                        ticketTypeName: entry.booking.ticketTypeName,
                         index: index + 1,
-                        totalCount: codes.length,
-                        seatNumber: seat,
+                        totalCount: passEntries.length,
+                        seatNumber: entry.seat,
                         status: TicketStatus.aktif,
                       ),
                     ),
@@ -192,12 +233,12 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                 },
               ),
             ),
-            if (codes.length > 1) ...[
+            if (passEntries.length > 1) ...[
               const SizedBox(height: 10),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: List.generate(
-                  codes.length,
+                  passEntries.length,
                   (i) => Container(
                     width: i == _currentTicketIndex ? 20 : 8,
                     height: 8,
@@ -225,11 +266,18 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                 children: [
                   Text('Detail Transaksi', style: theme.textTheme.titleMedium),
                   const Divider(height: 18),
-                  _InfoRow(label: 'ID Pesanan', value: booking.id),
+                  _InfoRow(
+                    label: 'ID Pesanan',
+                    value: bookings.map((b) => b.id).join(', '),
+                  ),
                   const SizedBox(height: 6),
                   _InfoRow(
                     label: 'Jenis Tiket',
-                    value: '${booking.ticketTypeName} (${booking.quantity}×)',
+                    value: bookings.length > 1
+                        ? bookings
+                            .map((b) => '${b.ticketTypeName} (${b.quantity}×)')
+                            .join(', ')
+                        : '${booking.ticketTypeName} (${booking.quantity}×)',
                   ),
                   if (booking.paymentMethod != null) ...[
                     const SizedBox(height: 6),
@@ -241,9 +289,7 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                   const SizedBox(height: 6),
                   _InfoRow(
                     label: 'Total Dibayar',
-                    value: AppFormatters.formatCurrencyOrFree(
-                      booking.totalAmount,
-                    ),
+                    value: AppFormatters.formatCurrencyOrFree(totalPaid),
                   ),
                 ],
               ),
@@ -255,8 +301,9 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed:
-                  _isExportingPdf || codes.isEmpty ? null : () => _exportPdf(booking),
+              onPressed: _isExportingPdf || passEntries.isEmpty
+                  ? null
+                  : () => _exportPdf(bookings),
               icon: _isExportingPdf
                   ? const SizedBox(
                       width: 18,
@@ -265,7 +312,9 @@ class _PaymentSuccessPageState extends ConsumerState<PaymentSuccessPage> {
                     )
                   : const Icon(Icons.picture_as_pdf_outlined),
               label: Text(
-                _isExportingPdf ? 'Menyiapkan PDF...' : 'Unduh / Bagikan E-Tiket PDF',
+                _isExportingPdf
+                    ? 'Menyiapkan PDF...'
+                    : 'Unduh / Bagikan E-Tiket PDF',
               ),
             ),
           ),

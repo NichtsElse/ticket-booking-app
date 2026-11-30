@@ -40,6 +40,11 @@ class FirestoreBookingRepository implements BookingRepository {
         }
 
         final event = EventModel.fromFirestore(eventSnap);
+        if (event.organizerId == booking.userId) {
+          throw const TicketUnavailableException(
+            'Penyelenggara tidak dapat membeli tiket acaranya sendiri.',
+          );
+        }
         if (event.status == EventStatus.dibatalkan ||
             event.status == EventStatus.selesai) {
           throw const TicketUnavailableException(
@@ -374,6 +379,31 @@ class FirestoreBookingRepository implements BookingRepository {
 
       final eventRef = _firestore.collection('events').doc(booking.eventId);
       final eventSnap = await transaction.get(eventRef);
+      final event = eventSnap.exists ? EventModel.fromFirestore(eventSnap) : null;
+      final now = DateTime.now();
+
+      if (targetStatus == BookingStatus.dibatalkan &&
+          booking.status == BookingStatus.berhasil) {
+        for (final code in booking.ticketCodes) {
+          final tSnap =
+              await transaction.get(_firestore.collection('tickets').doc(code));
+          if (tSnap.exists) {
+            final t = TicketModel.fromFirestore(tSnap);
+            if (t.status == TicketStatus.sudahDigunakan) {
+              throw const BookingCancellationException(
+                'Pemesanan tidak dapat dibatalkan karena tiket sudah digunakan.',
+              );
+            }
+          }
+        }
+        final startDate = event?.startDate ?? booking.eventDate;
+        if (startDate != null &&
+            startDate.difference(now) < const Duration(hours: 24)) {
+          throw const BookingCancellationException(
+            'Pembatalan tiket hanya dapat dilakukan maksimal 24 jam sebelum acara dimulai.',
+          );
+        }
+      }
 
       SeatMapModel? updatedSeatMap;
       DocumentReference<Map<String, dynamic>>? seatMapRef;
@@ -394,10 +424,7 @@ class FirestoreBookingRepository implements BookingRepository {
         }
       }
 
-      final now = DateTime.now();
-
-      if (eventSnap.exists) {
-        final event = EventModel.fromFirestore(eventSnap);
+      if (event != null) {
         final updatedTypes = event.ticketTypes.map((tt) {
           if (tt.id != booking.ticketTypeId) return tt;
           if (booking.status == BookingStatus.menungguPembayaran) {

@@ -20,8 +20,13 @@ import '../domain/payment_provider.dart';
 /// Berjalan mulus di Android, iOS, Web, dan Desktop tanpa biaya Cloud Functions.
 class PaymentPage extends ConsumerStatefulWidget {
   final String bookingId;
+  final List<String>? batchIds;
 
-  const PaymentPage({super.key, required this.bookingId});
+  const PaymentPage({
+    super.key,
+    required this.bookingId,
+    this.batchIds,
+  });
 
   @override
   ConsumerState<PaymentPage> createState() => _PaymentPageState();
@@ -32,6 +37,14 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
   Timer? _timer;
   Duration _remaining = Duration.zero;
   DateTime? _expiresAt;
+
+  List<String> get _effectiveIds =>
+      (widget.batchIds != null && widget.batchIds!.isNotEmpty)
+          ? widget.batchIds!
+          : [widget.bookingId];
+
+  String get _idsQuery =>
+      _effectiveIds.length > 1 ? '?ids=${_effectiveIds.join(',')}' : '';
 
   @override
   void dispose() {
@@ -94,7 +107,11 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
   Future<void> _handleConfirmPayment(BookingModel booking) async {
     final updated = await ref
         .read(paymentActionProvider.notifier)
-        .confirmPayment(booking.id, paymentMethod: _selectedMethod.id);
+        .confirmPayment(
+          booking.id,
+          paymentMethod: _selectedMethod.id,
+          batchIds: _effectiveIds,
+        );
 
     if (!mounted) return;
     if (updated == null) {
@@ -107,13 +124,21 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
       );
       return;
     }
-    context.go('/pembayaran-berhasil/${updated.id}');
+    context.go('/pembayaran-berhasil/${updated.id}$_idsQuery');
   }
 
   @override
   Widget build(BuildContext context) {
-    final bookingAsync = ref.watch(watchBookingProvider(widget.bookingId));
+    final asyncList = [
+      for (final id in _effectiveIds) ref.watch(watchBookingProvider(id)),
+    ];
     final actionState = ref.watch(paymentActionProvider);
+
+    final firstError = asyncList.cast<AsyncValue<BookingModel>?>().firstWhere(
+          (a) => a!.hasError,
+          orElse: () => null,
+        );
+    final isLoading = asyncList.any((a) => a.isLoading && !a.hasValue);
 
     return PopScope(
       canPop: false,
@@ -129,47 +154,67 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
             onPressed: _confirmCancelLeave,
           ),
         ),
-        body: bookingAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, _) => AppErrorState(
-            error: err,
-            onRetry: () =>
-                ref.invalidate(watchBookingProvider(widget.bookingId)),
-          ),
-          data: (booking) {
-            if (booking.status == BookingStatus.berhasil) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) {
-                  context.go('/pembayaran-berhasil/${booking.id}');
-                }
-              });
-            }
-            if (booking.status == BookingStatus.kadaluarsa ||
-                booking.isExpired) {
-              return AppEmptyState(
-                icon: Icons.timer_off_rounded,
-                title: 'Waktu Pembayaran Habis',
-                subtitle: 'Batas waktu 15 menit telah berakhir.',
-                actionLabel: 'Kembali ke Beranda',
-                onAction: () => context.go(AppRoutes.beranda),
-              );
-            }
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              _ensureCountdown(booking.expiresAt);
-            });
+        body: firstError != null
+            ? AppErrorState(
+                error: firstError.error!,
+                onRetry: () {
+                  for (final id in _effectiveIds) {
+                    ref.invalidate(watchBookingProvider(id));
+                  }
+                },
+              )
+            : isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : Builder(
+                    builder: (context) {
+                      final bookings =
+                          asyncList.map((a) => a.requireValue).toList();
+                      final booking = bookings.first;
+                      final allPaid = bookings.every(
+                        (b) => b.status == BookingStatus.berhasil,
+                      );
+                      final anyExpired = bookings.any(
+                        (b) =>
+                            b.status == BookingStatus.kadaluarsa || b.isExpired,
+                      );
 
-            return _buildBody(context, booking, actionState);
-          },
-        ),
+                      if (allPaid) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            context.go(
+                              '/pembayaran-berhasil/${booking.id}$_idsQuery',
+                            );
+                          }
+                        });
+                      }
+                      if (anyExpired) {
+                        return AppEmptyState(
+                          icon: Icons.timer_off_rounded,
+                          title: 'Waktu Pembayaran Habis',
+                          subtitle: 'Batas waktu 15 menit telah berakhir.',
+                          actionLabel: 'Kembali ke Beranda',
+                          onAction: () => context.go(AppRoutes.beranda),
+                        );
+                      }
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _ensureCountdown(booking.expiresAt);
+                      });
+
+                      return _buildBody(context, bookings, actionState);
+                    },
+                  ),
       ),
     );
   }
 
   Widget _buildBody(
     BuildContext context,
-    BookingModel booking,
+    List<BookingModel> bookings,
     PaymentActionState actionState,
   ) {
+    final booking = bookings.first;
+    final totalBill = bookings.fold<double>(0.0, (sum, b) => sum + b.totalAmount);
+    final totalQty = bookings.fold<int>(0, (sum, b) => sum + b.quantity);
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final c = context.appColors;
@@ -209,9 +254,7 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                AppFormatters.formatCurrencyOrFree(
-                                  booking.totalAmount,
-                                ),
+                                AppFormatters.formatCurrencyOrFree(totalBill),
                                 style: theme.textTheme.headlineMedium?.copyWith(
                                   color: cs.primary,
                                   fontWeight: FontWeight.w700,
@@ -219,7 +262,9 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                '${booking.eventName} (${booking.quantity}× ${booking.ticketTypeName})',
+                                bookings.length > 1
+                                    ? '${bookings.length} pesanan • $totalQty tiket'
+                                    : '${booking.eventName} (${booking.quantity}× ${booking.ticketTypeName})',
                                 style: theme.textTheme.bodySmall,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -295,6 +340,7 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
                 _SelectedMethodInstructionCard(
                   method: _selectedMethod,
                   booking: booking,
+                  totalBill: totalBill,
                 ),
                 const SizedBox(height: 20),
 
@@ -353,10 +399,12 @@ class _PaymentPageState extends ConsumerState<PaymentPage> {
 class _SelectedMethodInstructionCard extends StatelessWidget {
   final PaymentMethodOption method;
   final BookingModel booking;
+  final double totalBill;
 
   const _SelectedMethodInstructionCard({
     required this.method,
     required this.booking,
+    required this.totalBill,
   });
 
   @override
@@ -385,8 +433,7 @@ class _SelectedMethodInstructionCard extends StatelessWidget {
                   border: Border.all(color: c.subtleBorder),
                 ),
                 child: QrImageView(
-                  data:
-                      'TIKETKU-QRIS:${booking.id}:${booking.totalAmount.toInt()}',
+                  data: 'TIKETKU-QRIS:${booking.id}:${totalBill.toInt()}',
                   size: 150,
                   backgroundColor: Colors.white,
                 ),

@@ -137,16 +137,32 @@ class DemoEventRepository implements EventRepository {
       throw const ServerException('Acara tidak ditemukan.');
     }
 
-    // Pertahankan angka sold dan reserved yang sudah berjalan
+    // Pertahankan angka sold dan reserved yang sudah berjalan serta validasi kuota
     final existingMap = {for (final t in existing.ticketTypes) t.id: t};
+    final incomingIds = event.ticketTypes.map((t) => t.id).toSet();
+    for (final prev in existing.ticketTypes) {
+      if (!incomingIds.contains(prev.id) && (prev.sold + prev.reserved) > 0) {
+        throw const ValidationException(
+          'Jenis tiket yang sudah terjual atau dipesan tidak dapat dihapus.',
+        );
+      }
+    }
+
     final mergedTypes = event.ticketTypes.map((tt) {
       final prev = existingMap[tt.id];
-      if (prev == null) return tt.copyWith(eventId: eventId);
-      return tt.copyWith(
-        eventId: eventId,
-        sold: prev.sold,
-        reserved: prev.reserved,
-      );
+      final merged = prev == null
+          ? tt.copyWith(eventId: eventId)
+          : tt.copyWith(
+              eventId: eventId,
+              sold: prev.sold,
+              reserved: prev.reserved,
+            );
+      if (merged.quota < merged.sold + merged.reserved) {
+        throw ValidationException(
+          'Kuota "${merged.name}" minimal ${merged.sold + merged.reserved} sesuai tiket terjual/dipesan.',
+        );
+      }
+      return merged;
     }).toList();
 
     _store.upsertEvent(
@@ -164,12 +180,24 @@ class DemoEventRepository implements EventRepository {
     if (existing == null) {
       throw const ServerException('Acara tidak ditemukan.');
     }
+    final resetTypes = existing.ticketTypes
+        .map((tt) => tt.copyWith(reserved: 0))
+        .toList();
     _store.upsertEvent(
       existing.copyWith(
         status: EventStatus.dibatalkan,
+        ticketTypes: resetTypes,
         updatedAt: DateTime.now(),
       ),
     );
+
+    final seatMap = _store.getSeatMap(eventId);
+    if (seatMap != null) {
+      final releasedSeats = seatMap.seats
+          .map((s) => s.copyWith(status: SeatStatus.tersedia))
+          .toList();
+      _store.upsertSeatMap(seatMap.copyWith(seats: releasedSeats));
+    }
 
     // Batalkan semua booking aktif/menunggu untuk acara ini & kirim notifikasi
     final bookings = _store.getEventBookings(eventId);

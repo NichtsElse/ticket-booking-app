@@ -19,8 +19,13 @@ import '../domain/booking_provider.dart';
 /// Halaman ringkasan checkout sebelum pembayaran dengan countdown 15 menit.
 class CheckoutPage extends ConsumerStatefulWidget {
   final String bookingId;
+  final List<String>? batchIds;
 
-  const CheckoutPage({super.key, required this.bookingId});
+  const CheckoutPage({
+    super.key,
+    required this.bookingId,
+    this.batchIds,
+  });
 
   @override
   ConsumerState<CheckoutPage> createState() => _CheckoutPageState();
@@ -31,6 +36,14 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
   Duration _remaining = Duration.zero;
   DateTime? _expiresAt;
   bool _expiredDialogShown = false;
+
+  List<String> get _effectiveIds =>
+      (widget.batchIds != null && widget.batchIds!.isNotEmpty)
+          ? widget.batchIds!
+          : [widget.bookingId];
+
+  String get _idsQuery =>
+      _effectiveIds.length > 1 ? '?ids=${_effectiveIds.join(',')}' : '';
 
   @override
   void dispose() {
@@ -92,7 +105,15 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
 
   @override
   Widget build(BuildContext context) {
-    final bookingAsync = ref.watch(watchBookingProvider(widget.bookingId));
+    final asyncList = [
+      for (final id in _effectiveIds) ref.watch(watchBookingProvider(id)),
+    ];
+
+    final firstError = asyncList.cast<AsyncValue<BookingModel>?>().firstWhere(
+          (a) => a!.hasError,
+          orElse: () => null,
+        );
+    final isLoading = asyncList.any((a) => a.isLoading && !a.hasValue);
 
     return Scaffold(
       appBar: AppBar(
@@ -109,44 +130,68 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
           },
         ),
       ),
-      body: bookingAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => AppErrorState(
-          error: err,
-          onRetry: () => ref.invalidate(watchBookingProvider(widget.bookingId)),
-        ),
-        data: (booking) {
-          if (booking.status == BookingStatus.berhasil) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                context.go('/pembayaran-berhasil/${booking.id}');
-              }
-            });
-          } else if (booking.status == BookingStatus.kadaluarsa ||
-              booking.isExpired) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              _showExpiredDialogOnce();
-            });
-          } else {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              _ensureCountdown(booking.expiresAt);
-            });
-          }
+      body: firstError != null
+          ? AppErrorState(
+              error: firstError.error!,
+              onRetry: () {
+                for (final id in _effectiveIds) {
+                  ref.invalidate(watchBookingProvider(id));
+                }
+              },
+            )
+          : isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : Builder(
+                  builder: (context) {
+                    final bookings = asyncList.map((a) => a.requireValue).toList();
+                    final booking = bookings.first;
+                    final allPaid = bookings.every(
+                      (b) => b.status == BookingStatus.berhasil,
+                    );
+                    final anyExpired = bookings.any(
+                      (b) =>
+                          b.status == BookingStatus.kadaluarsa || b.isExpired,
+                    );
 
-          return _buildBody(context, booking);
-        },
-      ),
+                    if (allPaid) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          context.go(
+                            '/pembayaran-berhasil/${booking.id}$_idsQuery',
+                          );
+                        }
+                      });
+                    } else if (anyExpired) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _showExpiredDialogOnce();
+                      });
+                    } else {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _ensureCountdown(booking.expiresAt);
+                      });
+                    }
+
+                    return _buildBody(context, bookings);
+                  },
+                ),
     );
   }
 
-  Widget _buildBody(BuildContext context, BookingModel booking) {
+  Widget _buildBody(BuildContext context, List<BookingModel> bookings) {
+    final booking = bookings.first;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final c = context.appColors;
     final isUrgent = _remaining.inMinutes < 3;
-    final subtotal = booking.pricePerTicket * booking.quantity;
-    final canPay = booking.status == BookingStatus.menungguPembayaran &&
-        !booking.isExpired;
+    final subtotal = bookings.fold<double>(
+      0.0,
+      (sum, b) => sum + (b.pricePerTicket * b.quantity),
+    );
+    final serviceFee = bookings.fold<double>(0.0, (sum, b) => sum + b.serviceFee);
+    final grandTotal = bookings.fold<double>(0.0, (sum, b) => sum + b.totalAmount);
+    final canPay = bookings.any(
+      (b) => b.status == BookingStatus.menungguPembayaran && !b.isExpired,
+    );
 
     return Column(
       children: [
@@ -244,7 +289,9 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                           children: [
                             Expanded(
                               child: Text(
-                                booking.eventName,
+                                bookings.length > 1
+                                    ? '${bookings.length} Pesanan Tiket'
+                                    : booking.eventName,
                                 style: theme.textTheme.titleLarge,
                               ),
                             ),
@@ -252,33 +299,52 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                             StatusBadge.booking(context, booking.status),
                           ],
                         ),
-                        if (booking.eventDate != null) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            AppFormatters.formatDate(booking.eventDate!),
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                        if (booking.eventLocation != null &&
-                            booking.eventLocation!.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            booking.eventLocation!,
-                            style: theme.textTheme.bodySmall,
-                          ),
+                        if (bookings.length == 1) ...[
+                          if (booking.eventDate != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              AppFormatters.formatDate(booking.eventDate!),
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                          if (booking.eventLocation != null &&
+                              booking.eventLocation!.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              booking.eventLocation!,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
                         ],
                         const Divider(height: 22),
-                        _CheckoutRow(
-                          label: 'Jenis Tiket',
-                          value: '${booking.ticketTypeName} × ${booking.quantity}',
-                        ),
-                        if (booking.seatNumbers != null &&
-                            booking.seatNumbers!.isNotEmpty) ...[
-                          const SizedBox(height: 6),
+                        if (bookings.length == 1) ...[
                           _CheckoutRow(
-                            label: 'Nomor Kursi',
-                            value: booking.seatNumbers!.join(', '),
+                            label: 'Jenis Tiket',
+                            value:
+                                '${booking.ticketTypeName} × ${booking.quantity}',
                           ),
+                          if (booking.seatNumbers != null &&
+                              booking.seatNumbers!.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            _CheckoutRow(
+                              label: 'Nomor Kursi',
+                              value: booking.seatNumbers!.join(', '),
+                            ),
+                          ],
+                        ] else ...[
+                          for (final b in bookings) ...[
+                            _CheckoutRow(
+                              label: b.eventName,
+                              value: '${b.ticketTypeName} × ${b.quantity}',
+                            ),
+                            if (b.seatNumbers != null &&
+                                b.seatNumbers!.isNotEmpty)
+                              _CheckoutRow(
+                                label: 'Kursi (${b.ticketTypeName})',
+                                value: b.seatNumbers!.join(', '),
+                              ),
+                            const SizedBox(height: 6),
+                          ],
                         ],
                         const SizedBox(height: 6),
                         _CheckoutRow(
@@ -288,18 +354,14 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                         const SizedBox(height: 6),
                         _CheckoutRow(
                           label: 'Biaya Layanan',
-                          value: booking.serviceFee == 0
+                          value: serviceFee == 0
                               ? 'Gratis'
-                              : AppFormatters.formatCurrency(
-                                  booking.serviceFee,
-                                ),
+                              : AppFormatters.formatCurrency(serviceFee),
                         ),
                         const Divider(height: 20),
                         _CheckoutRow(
                           label: 'Total Pembayaran',
-                          value: AppFormatters.formatCurrencyOrFree(
-                            booking.totalAmount,
-                          ),
+                          value: AppFormatters.formatCurrencyOrFree(grandTotal),
                           bold: true,
                           valueColor: cs.primary,
                         ),
@@ -345,7 +407,7 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                     children: [
                       Text('Total Tagihan', style: theme.textTheme.bodySmall),
                       Text(
-                        AppFormatters.formatCurrencyOrFree(booking.totalAmount),
+                        AppFormatters.formatCurrencyOrFree(grandTotal),
                         style: theme.textTheme.headlineSmall?.copyWith(
                           color: cs.primary,
                           fontWeight: FontWeight.w700,
@@ -356,7 +418,8 @@ class _CheckoutPageState extends ConsumerState<CheckoutPage> {
                 ),
                 const SizedBox(width: 12),
                 ElevatedButton.icon(
-                  onPressed: () => context.push('/pembayaran/${booking.id}'),
+                  onPressed: () =>
+                      context.push('/pembayaran/${booking.id}$_idsQuery'),
                   icon: const Icon(Icons.payment_rounded),
                   label: const Text('Pilih Metode Bayar'),
                 ),
@@ -430,13 +493,15 @@ class _CheckoutRow extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: bold
-              ? theme.textTheme.titleMedium
-              : theme.textTheme.bodyMedium?.copyWith(
-                  color: context.appColors.mutedText,
-                ),
+        Expanded(
+          child: Text(
+            label,
+            style: bold
+                ? theme.textTheme.titleMedium
+                : theme.textTheme.bodyMedium?.copyWith(
+                    color: context.appColors.mutedText,
+                  ),
+          ),
         ),
         const SizedBox(width: 12),
         Flexible(

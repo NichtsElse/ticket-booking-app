@@ -174,10 +174,14 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
     final codes = booking.ticketCodes;
     final ticketStatusByCode = {for (final t in ticketModels) t.code: t.status};
 
-    final canCancel = booking.status == BookingStatus.berhasil ||
-        booking.status == BookingStatus.menungguPembayaran;
+    final hasUsedTicket =
+        ticketModels.any((t) => t.status == TicketStatus.sudahDigunakan);
+    final within24Hours = booking.eventDate != null &&
+        booking.eventDate!.difference(DateTime.now()) <
+            const Duration(hours: 24);
     final isPaid = booking.status == BookingStatus.berhasil;
     final isPending = booking.status == BookingStatus.menungguPembayaran;
+    final canCancel = isPending || (isPaid && !hasUsedTicket && !within24Hours);
 
     return Column(
       children: [
@@ -395,6 +399,35 @@ class _TicketDetailPageState extends ConsumerState<TicketDetailPage> {
                             ? 'Membatalkan...'
                             : 'Batalkan Pemesanan',
                       ),
+                    ),
+                  ),
+                ] else if (isPaid) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: c.infoContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: c.onInfoContainer,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            hasUsedTicket
+                                ? 'Pembatalan tidak tersedia karena tiket sudah digunakan.'
+                                : 'Pembatalan ditutup karena kurang dari 24 jam sebelum acara dimulai.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: c.onInfoContainer,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

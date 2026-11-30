@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../core/exceptions/app_exception.dart';
 import '../../../shared/models/enums.dart';
 import '../../../shared/models/event_model.dart';
+import '../../../shared/models/seat_map_model.dart';
 import '../../../shared/services/local_demo_store.dart';
 import '../domain/event_repository.dart';
 import 'demo_event_repository.dart';
@@ -184,15 +185,31 @@ class FirestoreEventRepository implements EventRepository {
       final existingMap = {
         for (final t in (existing?.ticketTypes ?? [])) t.id: t,
       };
+      final incomingIds = event.ticketTypes.map((t) => t.id).toSet();
+      for (final prev in (existing?.ticketTypes ?? const [])) {
+        if (!incomingIds.contains(prev.id) &&
+            (prev.sold + prev.reserved) > 0) {
+          throw const ValidationException(
+            'Jenis tiket yang sudah terjual atau dipesan tidak dapat dihapus.',
+          );
+        }
+      }
 
       final mergedTypes = event.ticketTypes.map((tt) {
         final prev = existingMap[tt.id];
-        if (prev == null) return tt.copyWith(eventId: eventId);
-        return tt.copyWith(
-          eventId: eventId,
-          sold: prev.sold,
-          reserved: prev.reserved,
-        );
+        final merged = prev == null
+            ? tt.copyWith(eventId: eventId)
+            : tt.copyWith(
+                eventId: eventId,
+                sold: prev.sold,
+                reserved: prev.reserved,
+              );
+        if (merged.quota < merged.sold + merged.reserved) {
+          throw ValidationException(
+            'Kuota "${merged.name}" minimal ${merged.sold + merged.reserved} sesuai tiket terjual/dipesan.',
+          );
+        }
+        return merged;
       }).toList();
 
       final updatedEvent = event.copyWith(
@@ -232,10 +249,76 @@ class FirestoreEventRepository implements EventRepository {
   @override
   Future<void> cancelEvent(String eventId) async {
     try {
-      await _firestore.collection('events').doc(eventId).update({
+      final now = DateTime.now();
+      final eventRef = _firestore.collection('events').doc(eventId);
+      final eventSnap = await eventRef.get();
+      if (!eventSnap.exists) {
+        throw const ServerException('Acara tidak ditemukan.');
+      }
+      final existing = EventModel.fromFirestore(eventSnap);
+      final resetTypes = existing.ticketTypes
+          .map((t) => t.copyWith(reserved: 0).toMap())
+          .toList();
+
+      final bookingsSnap = await _firestore
+          .collection('bookings')
+          .where('eventId', isEqualTo: eventId)
+          .get();
+
+      final seatMapRef = _firestore.collection('seat_maps').doc(eventId);
+      final seatSnap = await seatMapRef.get();
+
+      final batch = _firestore.batch();
+      batch.update(eventRef, {
         'status': EventStatus.dibatalkan.value,
-        'updatedAt': Timestamp.fromDate(DateTime.now()),
+        'ticketTypes': resetTypes,
+        'updatedAt': Timestamp.fromDate(now),
       });
+
+      if (seatSnap.exists) {
+        final seatMap = SeatMapModel.fromFirestore(seatSnap);
+        final released = seatMap.copyWith(
+          seats: seatMap.seats
+              .map((s) => s.copyWith(status: SeatStatus.tersedia))
+              .toList(),
+        );
+        batch.update(seatMapRef, released.toFirestore());
+      }
+
+      for (final doc in bookingsSnap.docs) {
+        final statusStr = doc.data()['status'] as String? ?? '';
+        if (statusStr == BookingStatus.berhasil.value ||
+            statusStr == BookingStatus.menungguPembayaran.value) {
+          batch.update(doc.reference, {
+            'status': BookingStatus.dibatalkan.value,
+            'cancelledAt': Timestamp.fromDate(now),
+            'updatedAt': Timestamp.fromDate(now),
+          });
+          final codes = (doc.data()['ticketCodes'] as List<dynamic>? ?? [])
+              .whereType<String>();
+          for (final code in codes) {
+            batch.update(_firestore.collection('tickets').doc(code), {
+              'status': TicketStatus.dibatalkan.value,
+            });
+          }
+          final userId = doc.data()['userId'] as String?;
+          if (userId != null && userId.isNotEmpty) {
+            batch.set(_firestore.collection('notifications').doc(), {
+              'userId': userId,
+              'title': 'Acara Dibatalkan',
+              'body':
+                  'Mohon maaf, acara "${existing.name}" telah dibatalkan oleh penyelenggara.',
+              'type': 'event_cancelled',
+              'targetRoute': '/tiket/${doc.id}',
+              'targetId': doc.id,
+              'isRead': false,
+              'createdAt': Timestamp.fromDate(now),
+            });
+          }
+        }
+      }
+
+      await batch.commit();
     } on FirebaseException catch (e) {
       throw ServerException(e.message ?? 'Gagal membatalkan acara.');
     } catch (e) {

@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:ticket_booking_app/core/exceptions/app_exception.dart';
 import 'package:ticket_booking_app/features/booking/data/demo_booking_repository.dart';
 import 'package:ticket_booking_app/features/booking/domain/cart_item.dart';
 import 'package:ticket_booking_app/features/booking/domain/cart_provider.dart';
 import 'package:ticket_booking_app/features/booking/domain/checkout_provider.dart';
+import 'package:ticket_booking_app/features/events/data/demo_event_repository.dart';
 import 'package:ticket_booking_app/shared/models/booking_model.dart';
 import 'package:ticket_booking_app/shared/models/enums.dart';
 import 'package:ticket_booking_app/shared/services/local_demo_store.dart';
@@ -67,6 +69,27 @@ void main() {
       expect(rejected, isFalse);
       expect(notifier.state.errorMessage, isNotNull);
     });
+
+    test('menolak updateQuantity untuk item bertiket kursi', () {
+      final notifier = CartNotifier();
+      final now = DateTime(2026, 8, 17);
+      notifier.addOrUpdateItem(
+        CartItem(
+          eventId: 'e1',
+          eventName: 'Acara 1',
+          ticketTypeId: 'tt1',
+          ticketTypeName: 'VIP',
+          price: 100000,
+          quantity: 2,
+          eventDate: now,
+          eventLocation: 'Jakarta',
+          seatNumbers: const ['A1', 'A2'],
+        ),
+      );
+      final updated = notifier.updateQuantity('e1', 'tt1', 3);
+      expect(updated, isFalse);
+      expect(notifier.state.items.first.quantity, equals(2));
+    });
   });
 
   group('Alur DemoBookingRepository & TicketVerificationService', () {
@@ -103,7 +126,7 @@ void main() {
       expect(store.getTicket(created.ticketCodes.first)?.status, equals(TicketStatus.aktif));
     });
 
-    test('create -> confirmPayment -> verifyTicket -> cancelBooking menjaga stok dan kursi', () async {
+    test('create -> confirmPayment -> verifyTicket menolak scan ulang, EO lain, & batal setelah scan', () async {
       final store = LocalDemoStore.instance;
       final repo = DemoBookingRepository(store: store);
       final verifier = TicketVerificationService(demoStore: store);
@@ -177,22 +200,165 @@ void main() {
       );
       expect(wrongOrgScan, isA<VerificationError>());
 
-      // 5. Batalkan booking -> stok sold kembali, kursi B6/B7 tersedia lagi, tiket kedua dibatalkan
+      // 5. Booking yang tiketnya sudah digunakan tidak boleh dibatalkan
+      await expectLater(
+        () => repo.cancelBooking(paid.id),
+        throwsA(isA<BookingCancellationException>()),
+      );
+    });
+
+    test('pembatalan booking belum digunakan (>24 jam) mengembalikan stok & kursi', () async {
+      final store = LocalDemoStore.instance;
+      final repo = DemoBookingRepository(store: store);
+      final verifier = TicketVerificationService(demoStore: store);
+
+      final eventBefore = store.getEvent('evt-soundwave-2026')!;
+      final ttBefore = eventBefore.ticketTypes.firstWhere((t) => t.id == 'tt-sw-vip');
+
+      final pending = await repo.createBooking(
+        BookingModel(
+          id: '',
+          userId: 'demo-user-pengguna-001',
+          eventId: eventBefore.id,
+          eventName: eventBefore.name,
+          ticketTypeId: ttBefore.id,
+          ticketTypeName: ttBefore.name,
+          quantity: 1,
+          pricePerTicket: ttBefore.price,
+          serviceFee: 18750,
+          totalAmount: 768750,
+          status: BookingStatus.menungguPembayaran,
+          seatNumbers: const ['B8'],
+          ordererName: 'Rizki',
+          ordererEmail: 'pengguna@demo.com',
+          ordererPhone: '081234567890',
+          createdAt: DateTime.now(),
+        ),
+      );
+
+      final paid = await repo.confirmPayment(pending.id, paymentMethod: 'QRIS');
       await repo.cancelBooking(paid.id);
+
       final afterCancelTt = store
           .getEvent(eventBefore.id)!
           .ticketTypes
           .firstWhere((t) => t.id == ttBefore.id);
       expect(afterCancelTt.sold, equals(ttBefore.sold));
       expect(
-        store.getSeatMap(eventBefore.id)!.findSeat('B6')!.status,
+        store.getSeatMap(eventBefore.id)!.findSeat('B8')!.status,
         equals(SeatStatus.tersedia),
       );
       final scanCancelled = await verifier.verifyTicket(
-        ticketCode: paid.ticketCodes[1],
+        ticketCode: paid.ticketCodes.first,
         scannerId: 'demo-user-penyelenggara-001',
       );
       expect(scanCancelled, isA<TicketCancelled>());
+    });
+
+    test('pembatalan booking berbayar kurang dari 24 jam sebelum acara ditolak', () async {
+      final store = LocalDemoStore.instance;
+      final repo = DemoBookingRepository(store: store);
+
+      // evt-art-surabaya sedang berlangsung (startDate < 24 jam ke depan)
+      final ongoingEvent = store.getEvent('evt-art-surabaya')!;
+      final tt = ongoingEvent.ticketTypes.first;
+
+      final pending = await repo.createBooking(
+        BookingModel(
+          id: '',
+          userId: 'demo-user-pengguna-001',
+          eventId: ongoingEvent.id,
+          eventName: ongoingEvent.name,
+          ticketTypeId: tt.id,
+          ticketTypeName: tt.name,
+          quantity: 1,
+          pricePerTicket: tt.price,
+          serviceFee: 2500,
+          totalAmount: tt.price + 2500,
+          status: BookingStatus.menungguPembayaran,
+          ordererName: 'Rizki',
+          ordererEmail: 'pengguna@demo.com',
+          ordererPhone: '081234567890',
+          createdAt: DateTime.now(),
+        ),
+      );
+      final paid = await repo.confirmPayment(pending.id, paymentMethod: 'QRIS');
+
+      await expectLater(
+        () => repo.cancelBooking(paid.id),
+        throwsA(isA<BookingCancellationException>()),
+      );
+    });
+
+    test('penyelenggara dilarang membeli tiket acaranya sendiri', () async {
+      final store = LocalDemoStore.instance;
+      final repo = DemoBookingRepository(store: store);
+      final event = store.getEvent('evt-soundwave-2026')!;
+      final tt = event.ticketTypes.first;
+
+      await expectLater(
+        () => repo.createBooking(
+          BookingModel(
+            id: '',
+            userId: event.organizerId,
+            eventId: event.id,
+            eventName: event.name,
+            ticketTypeId: tt.id,
+            ticketTypeName: tt.name,
+            quantity: 1,
+            pricePerTicket: tt.price,
+            serviceFee: 8750,
+            totalAmount: tt.price + 8750,
+            status: BookingStatus.menungguPembayaran,
+            ordererName: 'Organizer',
+            ordererEmail: 'penyelenggara@demo.com',
+            ordererPhone: '081298765432',
+            createdAt: DateTime.now(),
+          ),
+        ),
+        throwsA(isA<TicketUnavailableException>()),
+      );
+    });
+
+    test('pembatalan acara membatalkan booking/tiket dan menolak scan QR', () async {
+      final store = LocalDemoStore.instance;
+      final eventRepo = DemoEventRepository(store: store);
+      final verifier = TicketVerificationService(demoStore: store);
+
+      await eventRepo.cancelEvent('evt-soundwave-2026');
+
+      final booking = store.getBooking('demo-booking-aktif-001')!;
+      expect(booking.status, equals(BookingStatus.dibatalkan));
+
+      final ev = store.getEvent('evt-soundwave-2026')!;
+      expect(ev.status, equals(EventStatus.dibatalkan));
+      expect(ev.ticketTypes.every((t) => t.reserved == 0), isTrue);
+
+      final scan = await verifier.verifyTicket(
+        ticketCode: booking.ticketCodes.first,
+        scannerId: ev.organizerId,
+      );
+      expect(scan, isA<VerificationError>());
+    });
+
+    test('updateEvent menolak kuota di bawah sold + reserved', () async {
+      final store = LocalDemoStore.instance;
+      final eventRepo = DemoEventRepository(store: store);
+      final event = store.getEvent('evt-soundwave-2026')!;
+      final firstTt = event.ticketTypes.first; // sold: 145, reserved: 2
+
+      final invalidTypes = [
+        firstTt.copyWith(quota: firstTt.sold + firstTt.reserved - 1),
+        ...event.ticketTypes.skip(1),
+      ];
+
+      await expectLater(
+        () => eventRepo.updateEvent(
+          event.id,
+          event.copyWith(ticketTypes: invalidTypes),
+        ),
+        throwsA(isA<ValidationException>()),
+      );
     });
   });
 }

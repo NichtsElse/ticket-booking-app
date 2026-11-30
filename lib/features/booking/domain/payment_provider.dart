@@ -112,20 +112,28 @@ class PaymentActionNotifier extends StateNotifier<PaymentActionState> {
   Future<BookingModel?> confirmPayment(
     String bookingId, {
     required String paymentMethod,
+    List<String>? batchIds,
   }) async {
     state = const PaymentActionState(isProcessing: true);
     try {
       final repo = _ref.read(bookingRepositoryProvider);
-      final updated = await repo.confirmPayment(
-        bookingId,
-        paymentMethod: paymentMethod,
-      );
+      final ids = (batchIds != null && batchIds.isNotEmpty)
+          ? batchIds
+          : [bookingId];
+      BookingModel? firstUpdated;
+      for (final id in ids) {
+        final updated = await repo.confirmPayment(
+          id,
+          paymentMethod: paymentMethod,
+        );
+        firstUpdated ??= updated;
+      }
       final user = _ref.read(authStateProvider).valueOrNull;
       if (user != null) {
         _ref.invalidate(userBookingsProvider(user.id));
       }
       state = const PaymentActionState(isProcessing: false);
-      return updated;
+      return firstUpdated;
     } catch (e) {
       state = PaymentActionState(
         isProcessing: false,

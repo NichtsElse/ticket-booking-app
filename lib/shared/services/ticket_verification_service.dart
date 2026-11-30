@@ -88,18 +88,22 @@ class TicketVerificationService {
 
         final ticket = TicketModel.fromFirestore(ticketSnap);
 
-        // Pastikan penyelenggara hanya memverifikasi tiket acaranya sendiri
-        if (!isAdminScanner) {
-          final eventSnap = await transaction
-              .get(firestore.collection('events').doc(ticket.eventId));
-          if (eventSnap.exists) {
-            final event = EventModel.fromFirestore(eventSnap);
-            if (event.organizerId != scannerId) {
-              result = const VerificationError(
-                'Tiket ini milik acara penyelenggara lain.',
-              );
-              return;
-            }
+        // Pastikan penyelenggara hanya memverifikasi tiket acaranya sendiri & acara belum dibatalkan
+        final eventSnap = await transaction
+            .get(firestore.collection('events').doc(ticket.eventId));
+        if (eventSnap.exists) {
+          final event = EventModel.fromFirestore(eventSnap);
+          if (!isAdminScanner && event.organizerId != scannerId) {
+            result = const VerificationError(
+              'Tiket ini milik acara penyelenggara lain.',
+            );
+            return;
+          }
+          if (event.status == EventStatus.dibatalkan) {
+            result = VerificationError(
+              'Acara "${event.name}" telah dibatalkan oleh penyelenggara.',
+            );
+            return;
           }
         }
 
@@ -153,6 +157,10 @@ class TicketVerificationService {
       if (!isAdminScanner && event != null && event.organizerId != scannerId) {
         result = const VerificationError(
           'Tiket ini milik acara penyelenggara lain.',
+        );
+      } else if (event != null && event.status == EventStatus.dibatalkan) {
+        result = VerificationError(
+          'Acara "${event.name}" telah dibatalkan oleh penyelenggara.',
         );
       } else if (ticket.status == TicketStatus.aktif) {
         final updated = ticket.copyWith(
